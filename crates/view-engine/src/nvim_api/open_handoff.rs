@@ -714,7 +714,7 @@ local function read_here(buf, file, cmdarg, typed)
       -- inside a request does, unless `:silent!` makes it harmless
       return { say = reported(err, stack), handler = handler,
         carry = (command ~= 'throw' or silenced())
-          and answer:match('^[oedr]$') or nil,
+          and answer:match('^[oedr]') or nil,
         command = command, via = via[1] and via or nil, said = said }
     end
     return read(not ok or asked)

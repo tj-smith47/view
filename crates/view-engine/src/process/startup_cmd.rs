@@ -50,8 +50,8 @@ pub(super) const STARTUP_FILE_UNREAD: &str = "view: cannot read its startup file
 /// attaches over its socket, after `REATTACH_CHUNK` named view's channel
 /// there, and its stdio channel leads nowhere.
 ///
-/// The two chunks are loaded verbatim through `load` rather than pasted in,
-/// so what runs here is byte for byte what
+/// The two chunks are loaded through `load`, their comment lines and
+/// indentation removed, so what runs here is the code
 /// [`EngineHandle::register_bridge`](crate::handle::EngineHandle::register_bridge)
 /// and
 /// [`EngineHandle::read_notify_sink`](crate::handle::EngineHandle::read_notify_sink)
@@ -295,11 +295,31 @@ pub(super) const CLAIM_WAIT_MS: u64 = 200;
 /// for a chunk that rides the command line, a local's name for the text a
 /// startup file holds.
 fn chunk(width: &str, height: &str, wait: &str) -> String {
+    lean(&whole_chunk(width, height, wait))
+}
+
+/// `lua` without its comment lines and its indentation. The startup text is
+/// bounded where it travels and parsed by every launch. No chunk in it may
+/// hold a long string these two change the meaning of.
+fn lean(lua: &str) -> String {
+    let mut lean = String::with_capacity(lua.len());
+    for line in lua.lines().map(str::trim_start) {
+        if !line.starts_with("--") {
+            lean.push_str(line);
+            lean.push('\n');
+        }
+    }
+    lean
+}
+
+/// The text of [`chunk`] as its parts are written.
+pub(super) fn whole_chunk(width: &str, height: &str, wait: &str) -> String {
     let vocabulary: Vec<String> = crate::nvim_api::UI_EXT_OPTIONS_MULTIGRID
         .iter()
         .map(|name| format!("'{name}'"))
         .collect();
     let vocabulary = vocabulary.join(", ");
+    let swap_copies = super::SWAP_COPIES_CHUNK;
     let bridge = crate::nvim_api::REGISTER_BRIDGE_CHUNK;
     let throttle = crate::nvim_api::FLOAT_SCAN_THROTTLE_MS;
     let notify_sink = crate::nvim_api::NOTIFY_SINK_CHUNK;
@@ -424,6 +444,7 @@ fn chunk(width: &str, height: &str, wait: &str) -> String {
          end\n\
          end,\n\
          }})\n\
+         {swap_copies}\n\
          assert(load([==[\n\
          {bridge}\n\
          ]==]))(channel, {throttle})\n\
@@ -589,7 +610,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        file_body, late_attach_cmd, loader, windows_line_len, STARTUP_FILE_UNREAD, WINDOWS_LINE_MAX,
+        file_body, late_attach_cmd, lean, loader, windows_line_len, STARTUP_FILE_UNREAD,
+        WINDOWS_LINE_MAX,
     };
     use crate::nvim_api::native_window::tests::run_lua;
     #[cfg(unix)]
@@ -634,6 +656,38 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// What a launch carries compiles to the code the chunks are written as.
+    #[test]
+    fn a_chunk_without_its_comments_is_the_same_code() {
+        let copies = crate::process::SWAP_COPIES_CHUNK;
+        let inner = |text: &str| {
+            let (_, text) = text.split_once("[=[\n").unwrap();
+            text.split_once("]=]").unwrap().0.to_owned()
+        };
+        let chunks = [
+            crate::nvim_api::REGISTER_BRIDGE_CHUNK,
+            crate::nvim_api::NOTIFY_SINK_CHUNK,
+            crate::nvim_api::REGISTER_WINDOW_STATUS_CHUNK,
+            crate::nvim_api::REGISTER_BUFFERS_CHUNK,
+            crate::nvim_api::REGISTER_COMMAND_CHUNK,
+            &inner(copies),
+        ];
+        let sent = file_body();
+        assert!(sent.contains(&lean(copies)));
+        for chunk in chunks {
+            assert!(sent.contains(lean(chunk).trim_end()), "{chunk}");
+            let same = run_lua(&format!(
+                "local code = function(text)\n\
+                 return string.dump(assert(loadstring(text, 'chunk')), true)\n\
+                 end\n\
+                 io.write(tostring(code([==[\n{chunk}\n]==])\n\
+                 == code([==[\n{}\n]==])))",
+                lean(chunk)
+            ));
+            assert_eq!(same, "true", "{chunk}");
+        }
     }
 
     /// The loader reads a file whose path is not ASCII and runs it under

@@ -940,9 +940,11 @@ pub(super) struct SwapRecoveryReading {
     pub(super) swap_off: bool,
     /// Whether the reading was taken after `VimEnter`, when it is final.
     pub(super) entered: bool,
+    /// The full paths of the files with unsaved text left in the swap folder.
+    pub(super) kept: Vec<String>,
 }
 
-/// Decodes [`SWAP_RECOVERY_PROBE`]'s seven-element answer. The first element,
+/// Decodes [`SWAP_RECOVERY_PROBE`]'s eight-element answer. The first element,
 /// the recovered count, is the length of the paths element and is read as
 /// that list.
 ///
@@ -959,9 +961,9 @@ pub(super) fn decode_swap_recovery_reply(result: &Value) -> SwapRecoveryReading 
     let Some(fields) = result.as_array() else {
         return SwapRecoveryReading::default();
     };
-    SwapRecoveryReading {
-        recovered: fields
-            .get(4)
+    let paths = |at: usize| {
+        fields
+            .get(at)
             .and_then(Value::as_array)
             .map(|paths| {
                 paths
@@ -969,7 +971,10 @@ pub(super) fn decode_swap_recovery_reply(result: &Value) -> SwapRecoveryReading 
                     .filter_map(|path| path.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    };
+    SwapRecoveryReading {
+        recovered: paths(4),
         // vimscript has no boolean type: `||` and a comparison both answer
         // with the numbers 0 and 1, which is what arrives here
         reported: fields.get(1).and_then(Value::as_u64).unwrap_or(0) != 0,
@@ -981,6 +986,7 @@ pub(super) fn decode_swap_recovery_reply(result: &Value) -> SwapRecoveryReading 
         empty: fields.get(3).and_then(Value::as_u64).unwrap_or(0) != 0,
         swap_off: fields.get(5).and_then(Value::as_u64).unwrap_or(0) != 0,
         entered: fields.get(6).and_then(Value::as_u64).unwrap_or(0) != 0,
+        kept: paths(7),
     }
 }
 

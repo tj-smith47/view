@@ -137,6 +137,9 @@ the restart recovered, and each file it reopened from disk because its
 unsaved text had no swap file. Your window layout starts fresh. When the
 connection itself is gone, the second line offers `<C-q>` to quit.
 
+[docs/recovery.md](recovery.md) says where unsaved text is kept and how to open
+an older copy.
+
 | | view | Neovim | on |
 |---|---|---|---|
 | hang to banner on screen | 11.7 s | n/a | bench fixture, worst case in a thousand |

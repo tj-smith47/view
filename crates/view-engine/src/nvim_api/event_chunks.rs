@@ -82,6 +82,8 @@ const EVENT_DRIVEN: &[(&str, &[&str], &str)] = &[
          which writes to the current buffer alone",
     ),
     ("SESSION_INFO_LUA", &[], ""),
+    ("SWAP_COPIES_CHUNK", &[], ""),
+    ("SWAP_RECOVERY_CHUNK", &[], ""),
     (
         "ZOOM_WINDOW_CHUNK",
         &["vim.bo["],

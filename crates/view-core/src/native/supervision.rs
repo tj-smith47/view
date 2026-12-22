@@ -669,7 +669,7 @@ pub fn reattach_failed_notice(why: &str, recovers: bool) -> String {
 /// the buffer comes back holding text the file on disk does not have, and
 /// nothing on screen says where that text came from. The engine's own
 /// multi-line report would have said it, but view answers the swap prompt
-/// before nvim can ask (see `view-engine`'s `SWAP_RECOVERY_CMD`) and then
+/// before nvim can ask (see `view-engine`'s `SWAP_RECOVERY_CHUNK`) and then
 /// redraws that report away, so this line is the only account of it the user
 /// ever gets.
 ///
@@ -682,6 +682,21 @@ pub fn reattach_failed_notice(why: &str, recovers: bool) -> String {
 #[must_use]
 pub fn swap_recovery_notice(names: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Unsaved changes recovered for {}.", names.join(", ")))
+}
+
+/// What a session says for the files `names`, each of which has a swap file
+/// with unsaved text that no save of the file removes.
+///
+/// `None` for an empty `names`.
+#[must_use]
+pub fn swap_recovery_kept_notice(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "Unsaved text of {} is still in a swap file. \
+             To open it, save the buffer and see `:help recovery`.",
+            names.join(", ")
+        )
+    })
 }
 
 /// What a session says when the recovery it asked its replacement engine for
@@ -762,7 +777,7 @@ fn ended(text: &str) -> String {
 /// What one swap-family error says about the recovery that raised it.
 ///
 /// The engine records an error only when the recovery itself raised it (see
-/// `view-engine`'s `SWAP_RECOVERY_CMD`), so provenance is settled by the time
+/// `view-engine`'s `SWAP_RECOVERY_CHUNK`), so provenance is settled by the time
 /// one arrives here and the only question left is what it means. That is a
 /// property of the code alone, which is why it is decided here rather than in
 /// the expression that reads it.
@@ -1255,6 +1270,14 @@ mod tests {
             Some("Unsaved changes recovered for notes.md.")
         );
         assert_eq!(swap_recovery_notice(&[]), None);
+        assert_eq!(
+            swap_recovery_kept_notice(&names).as_deref(),
+            Some(
+                "Unsaved text of README.md, notes.md is still in a swap file. \
+                 To open it, save the buffer and see `:help recovery`."
+            )
+        );
+        assert_eq!(swap_recovery_kept_notice(&[]), None);
     }
 
     /// A recovery that worked says so, and the warning rides along on the

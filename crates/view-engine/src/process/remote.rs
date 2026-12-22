@@ -806,7 +806,7 @@ mod tests {
             text.push(b'\n');
         }
         let hash = view_core::hash::fnv1a(&text);
-        assert_eq!((text.len(), hash), (86_334, 0x9af3_e2ee_1510_5767));
+        assert_eq!((text.len(), hash), (85_958, 0x3e3f_d36d_a3c4_703f));
     }
 
     /// The client is the program the spec names, and its environment differs

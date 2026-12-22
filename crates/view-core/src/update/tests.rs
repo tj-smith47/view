@@ -16776,6 +16776,7 @@ fn one_connection_says_its_recovery_failed_once_however_often_it_is_asked() {
             empty: true,
             swap_off: false,
             entered: false,
+            kept: Vec::new(),
         },
     );
     assert!(!first.is_empty(), "the first reading said nothing");
@@ -16790,6 +16791,7 @@ fn one_connection_says_its_recovery_failed_once_however_often_it_is_asked() {
             empty: true,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -16818,6 +16820,7 @@ fn a_replacement_connection_may_report_the_same_failure_its_predecessor_did() {
             empty: true,
             swap_off: false,
             entered: false,
+            kept: Vec::new(),
         },
     );
     let second = attach_swap_probe(&mut m);
@@ -16831,6 +16834,7 @@ fn a_replacement_connection_may_report_the_same_failure_its_predecessor_did() {
             empty: true,
             swap_off: false,
             entered: false,
+            kept: Vec::new(),
         },
     );
     // read off the stack rather than off the effects: the second notice
@@ -16902,6 +16906,7 @@ fn a_session_that_recovered_nothing_neither_speaks_nor_redraws() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(effects.is_empty(), "{effects:?}");
@@ -16922,6 +16927,7 @@ fn a_swap_recovery_announces_what_came_back_and_redraws_the_report_away() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -16957,6 +16963,7 @@ fn a_recovery_that_restored_nothing_still_redraws_and_stays_quiet() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -16965,6 +16972,38 @@ fn a_recovery_that_restored_nothing_still_redraws_and_stays_quiet() {
          report off their buffer: {effects:?}"
     );
     assert!(visible_texts(&m).is_empty(), "{:?}", visible_texts(&m));
+}
+
+#[test]
+fn unsaved_text_left_in_the_swap_folder_is_named_whatever_the_recovery_said() {
+    for failure in [
+        None,
+        Some("E312: Errors detected while recovering".to_string()),
+    ] {
+        let mut m = model();
+        let generation = arm_swap_probe(&mut m);
+        let _ = update(
+            &mut m,
+            Msg::SwapRecovered {
+                generation,
+                recovered: vec!["/home/u/notes.md".to_string()],
+                reported: true,
+                failure: failure.clone(),
+                empty: false,
+                swap_off: false,
+                entered: true,
+                kept: vec!["/home/u/notes.md".to_string()],
+            },
+        );
+        let texts = visible_texts(&m);
+        assert!(
+            texts
+                .iter()
+                .any(|line| line.contains("Unsaved text of notes.md")),
+            "{failure:?}: {texts:?}"
+        );
+        assert!(m.dirty, "{failure:?}: the notice asked for no paint");
+    }
 }
 
 #[test]
@@ -16982,6 +17021,7 @@ fn a_recovery_that_failed_names_the_error_and_never_redraws_it_away() {
             empty: true,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -17022,6 +17062,7 @@ fn a_recovery_that_came_back_damaged_is_not_worded_as_one_that_failed() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -17057,6 +17098,7 @@ fn a_recovery_the_engine_only_warned_about_still_says_the_work_came_back() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -17091,6 +17133,7 @@ fn a_failure_that_left_the_file_in_place_never_says_the_buffer_is_empty() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     let texts = visible_texts(&m);
@@ -17124,6 +17167,7 @@ fn a_reading_from_an_engine_that_has_been_replaced_is_dropped() {
             empty: false,
             swap_off: false,
             entered: true,
+            kept: Vec::new(),
         },
     );
     assert!(
@@ -17148,6 +17192,7 @@ fn restart_reading(m: &mut Model, recovered: &[&str], swap_off: bool) -> Vec<Eff
             empty: false,
             swap_off,
             entered: true,
+            kept: Vec::new(),
         },
     )
 }
@@ -17227,6 +17272,7 @@ fn the_reading_before_vim_enter_leaves_the_restart_unsaved_set_in_place() {
             empty: false,
             swap_off: false,
             entered: false,
+            kept: Vec::new(),
         },
     );
     assert!(visible_texts(&m).is_empty(), "{:?}", visible_texts(&m));

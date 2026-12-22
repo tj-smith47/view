@@ -194,6 +194,7 @@ pub(super) fn resolve(
                     empty: reading.empty,
                     swap_off: reading.swap_off,
                     entered: reading.entered,
+                    kept: reading.kept,
                 });
             }
         }

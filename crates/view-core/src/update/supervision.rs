@@ -8,8 +8,8 @@ use crate::native::geometry::OverlayBox;
 use crate::native::submit_hold::replace;
 use crate::native::supervision::{
     swap_error_outcome, swap_recovery_damage_notice, swap_recovery_failure_notice,
-    swap_recovery_notice, swap_recovery_warning_notice, EngineBusyState, ReconnectProgress,
-    SinceStamp, SupervisionChoice, SwapOutcome, WedgeKind, RESTART_NOTATION,
+    swap_recovery_kept_notice, swap_recovery_notice, swap_recovery_warning_notice, EngineBusyState,
+    ReconnectProgress, SinceStamp, SupervisionChoice, SwapOutcome, WedgeKind, RESTART_NOTATION,
 };
 
 /// Folds one supervision reading into the banner and, past the escalation
@@ -240,6 +240,9 @@ pub(super) fn restarts_at_standing_wedge(model: &Model, notation: &str) -> bool 
 ///   what was recovered is named in [`lost_notice`], since the replacement
 ///   shows it as it is on disk. A failed recovery skips this: its own notice
 ///   already says the work did not come back.
+/// - **A copy still in the swap folder.** [`swap_recovery_kept_notice`] names
+///   each file that has one, whatever else the reading said. Only the final
+///   reading carries any.
 pub(super) fn note_swap_recovery(model: &mut Model, reading: Msg) -> Vec<Effect> {
     let Msg::SwapRecovered {
         generation,
@@ -249,6 +252,7 @@ pub(super) fn note_swap_recovery(model: &mut Model, reading: Msg) -> Vec<Effect>
         empty,
         swap_off,
         entered,
+        kept,
     } = reading
     else {
         return Vec::new();
@@ -273,10 +277,12 @@ pub(super) fn note_swap_recovery(model: &mut Model, reading: Msg) -> Vec<Effect>
             SwapOutcome::Warned => swap_recovery_warning_notice(&names, &error),
         };
         if !model.supervision.note_swap_notice(&notice) {
-            return Vec::new();
+            return note_kept(model, &kept);
         }
         model.dirty = true;
-        return model.engine.record_native_notice(notice, false);
+        let mut effects = model.engine.record_native_notice(notice, false);
+        effects.extend(note_kept(model, &kept));
+        return effects;
     }
     let lost: Vec<String> = unsaved
         .into_iter()
@@ -305,8 +311,21 @@ pub(super) fn note_swap_recovery(model: &mut Model, reading: Msg) -> Vec<Effect>
         // report is still over their buffer
         None => Vec::new(),
     });
+    effects.extend(note_kept(model, &kept));
     effects.push(Effect::Rpc(RpcCall::Redraw));
     effects
+}
+
+/// Tells the person which of their files still have unsaved text in the swap
+/// folder. Nothing where there is none.
+fn note_kept(model: &mut Model, kept: &[String]) -> Vec<Effect> {
+    match swap_recovery_kept_notice(&file_names(kept)) {
+        Some(notice) => {
+            model.dirty = true;
+            model.engine.record_native_notice(notice, false)
+        }
+        None => Vec::new(),
+    }
 }
 
 /// The file name each of `paths` ends in, as a notice names a buffer.

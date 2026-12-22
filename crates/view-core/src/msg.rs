@@ -364,10 +364,14 @@ pub enum Msg {
     /// work the file on disk does not have, each one a user is owed a line
     /// about. `swap_off` says the engine had `'swapfile'` off, which is why a
     /// restart's unsaved buffer can come back from disk alone, and `entered`
-    /// marks the reading taken after `VimEnter`, the final one. `reported` is
-    /// the wider one: nvim writes its multi-line recovery report whenever it
-    /// replays a swap, so a recovery that restored nothing changed still
-    /// leaves a report over the buffer that only a redraw takes down.
+    /// marks the reading taken after `VimEnter`, the final one. `kept` is the
+    /// full path of every file with unsaved text left in the swap folder.
+    ///
+    /// `reported` is wider than `recovered`: nvim writes its multi-line
+    /// recovery report whenever it replays a swap, so a recovery that
+    /// restored nothing changed still leaves a report over the buffer that
+    /// only a redraw takes down.
+    ///
     /// `failure` is the third case and the one neither of the others can
     /// express: the recovery was asked for and did not happen, leaving an
     /// error on screen saying why. `empty` says whether that left the user
@@ -391,6 +395,7 @@ pub enum Msg {
         empty: bool,
         swap_off: bool,
         entered: bool,
+        kept: Vec<String>,
     },
     /// The complete answer to one [`RpcCall::RegisterMappings`]: every
     /// default key the session registered, and whether it landed over a

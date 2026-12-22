@@ -50,7 +50,7 @@ pub(super) use reaper;
 /// root names the path `--remote` named, which the editor keeps as
 /// `g:view_remote_root`, or where it named none the folder the editor
 /// started in, which every spawn records as `g:view_login_dir` before any
-/// config can `:cd` (see `process::SWAP_RECOVERY_CMD`). A relative root is
+/// config can `:cd` (see `process::SWAP_RECOVERY_CHUNK`). A relative root is
 /// taken from that folder; an editor with no record falls back to its
 /// working folder. `~` and a root starting `~/` name the home folder, a
 /// root starting `~user` names that user's home, and no other part of the

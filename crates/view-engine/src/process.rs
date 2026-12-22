@@ -28,6 +28,7 @@ pub mod runtime_folder;
 pub(crate) mod socket;
 mod spawn_attempt;
 mod startup_cmd;
+mod swap_recovery;
 pub use attach::{AttachTarget, EngineAddr, ReattachError};
 use child_guard::ChildGuard;
 pub use operands::{file_operands, first_file_modifiers, stdin_operands};
@@ -36,6 +37,8 @@ use remote::{refuse_incoherent_remote, remote_command};
 pub use socket::{SocketDir, REFUSAL_WAIT, REMOTE_SWEEP_BOUND, REMOTE_SWEEP_POLL};
 use spawn_attempt::SpawnAttempt;
 use startup_cmd::late_attach_cmd;
+use swap_recovery::swap_recovery_cmd;
+pub use swap_recovery::SWAP_COPIES_CHUNK;
 
 /// Backoff applied between successive reconnect attempts when the dead
 /// engine's config carries a `RemoteSpec`. A local engine restarts
@@ -261,7 +264,7 @@ pub struct EngineConfig {
     /// and a caller that could set the size alone would describe a child
     /// nobody ever hooked.
     late_attach: Option<(u16, u16)>,
-    /// Whether [`SWAP_RECOVERY_CMD`] loads every file of the argument list
+    /// Whether `SWAP_RECOVERY_CHUNK` loads every file of the argument list
     /// ([`EngineConfig::reopening`]). Private because it is the other half
     /// of the file list that call writes.
     reopen: bool,
@@ -564,7 +567,7 @@ impl EngineConfig {
     ///
     /// nvim loads only the first file of its argument list at startup, and
     /// a swap is recovered only for a buffer nvim loads, so each later file
-    /// is edited in turn at `VimEnter` by `SWAP_RECOVERY_CMD` itself,
+    /// is edited in turn at `VimEnter` by `SWAP_RECOVERY_CHUNK` itself,
     /// armed with `REOPEN_ARM`, inside the window that chunk reads. The
     /// launch's own `-c` arguments are kept, and the reopen spends none.
     #[must_use]
@@ -1152,7 +1155,7 @@ fn spawn_prober(prober: HeartbeatProber, handle: EngineHandle) {
 impl Engine {
     /// Spawns `nvim --embed` per `cfg` and performs the `nvim_get_api_info`
     /// handshake. The child carries the swap-prompt autocommand every spawn
-    /// is given (see `SWAP_RECOVERY_CMD`).
+    /// is given (see `SWAP_RECOVERY_CHUNK`).
     ///
     /// # Errors
     ///
@@ -1417,7 +1420,7 @@ impl Engine {
 
     /// Tears the current child down and brings a fresh one up from `cfg`,
     /// which opens what its predecessor left in a swap file rather than what
-    /// is on disk: the replacement carries `SWAP_RECOVERY_CMD` like every
+    /// is on disk: the replacement carries `SWAP_RECOVERY_CHUNK` like every
     /// other spawn, and that answers the swap prompt with "recover" the
     /// moment nvim opens a file that still has one.
     ///
@@ -1847,277 +1850,6 @@ impl Drop for Engine {
 /// the `--cmd` every spawn carries reads by this name.
 pub const REMOTE_ROOT_VAR: &str = "VIEW_REMOTE_ROOT";
 
-/// Answers an otherwise unanswered swap-file prompt with "recover", on every
-/// spawn, before any file is opened.
-///
-/// Finding a swap file is a question nvim asks its user
-/// (`[O]pen/[E]dit/[R]ecover/[D]elete/[Q]uit`) and then blocks its own main
-/// loop until somebody answers. An embedded engine meets that question at
-/// the two moments it can least afford to stop: during startup, before the
-/// frontend has a frame to draw the question in, and inside the `:edit` a
-/// later file open turns into, which then never returns. `v:swapchoice` is
-/// nvim's own documented way for an autocommand to answer on the user's
-/// behalf (`:help SwapExists`), and `r` is the answer that keeps the work --
-/// recover from the swap.
-///
-/// It is also the whole of how a restart gets its predecessor's unsaved work
-/// back. nvim's own [`RECOVERY_ARG`] would do the same thing where a swap
-/// file is there and end the child where one is not, and only the host
-/// holding the file can tell those apart -- which is this host for a local
-/// engine and the far side for a remote one. This runs on whichever host
-/// that is, so neither spawn has to guess (see [`RECOVERY_ARG`] for the
-/// measurement).
-///
-/// # Only the swap nobody still owns
-///
-/// The answer is given only when `v:swapchoice` is still empty, which is the
-/// difference between recovering a dead session's work and stealing a live
-/// one's. nvim ships its own `SwapExists` handler in the `nvim.swapfile`
-/// group, it runs first, and against the pinned engine it decides the two
-/// cases apart: a swap whose owning process is gone reads back
-/// `swapinfo().pid == 0`, so nvim leaves `v:swapchoice` empty for a human to
-/// answer -- the crash case, and the one this recovers. A swap whose owner is
-/// still running is answered `e` with a `W325` warning, and a second view
-/// started on that file must keep exactly that behavior: two sessions
-/// recovering one swap end holding divergent unsaved copies of the file, with
-/// nothing on screen to say so.
-///
-/// # In a group of its own
-///
-/// nvim passes `-u` through verbatim, so a migrated vimrc runs whatever it
-/// already said, and a bare `autocmd!` at the top of one is a common way for
-/// a config to claim the autocommands from there on. Ungrouped, that line
-/// deletes this guard and silently reinstates both hangs. The named group is what survives
-/// it, the same hardening nvim's own defaults use for the same reason.
-///
-/// # Why a startup argument
-///
-/// Measured against the pinned engine rather than assumed. An autocommand
-/// registered over the RPC channel after the handshake and before
-/// `nvim_ui_attach` does fire: it runs, and `v:swapchoice` reads back `r`
-/// inside it from both Lua and Vimscript. nvim still shows `E325` and parks
-/// the session on the dialog, then applies the dialog's own default, which
-/// opens the file from disk and drops everything the swap held. The identical
-/// autocommand given as `--cmd` recovers the swap, which is also what a real
-/// terminal nvim does with it.
-///
-/// Answering erases the trace of the *prompt*: no `E325` notice, and a
-/// recovered buffer that looks exactly like a buffer whose file simply held
-/// that text. It erases nothing of the replay itself, which nvim reports in
-/// several lines whatever answered for it -- see below.
-///
-/// # Why the recovery redraws, and only sometimes
-///
-/// nvim writes its own multi-line report about every swap it replays (the
-/// swap file's name, `Recovery completed`, what to check). Where that report
-/// goes is the attached UI's answer, not this autocommand's, and the two
-/// answers are not the same session:
-///
-/// - With `ext_messages` attached, nvim puts no message in the grid at all.
-///   The report crosses as `msg_show`, becomes view's own overlay, and view
-///   decides when it is over (`view_core::update::supervision`, which redraws
-///   only where the reading says the recovery went well).
-/// - Without it -- `[native] notifications = false` -- nvim keeps its message
-///   area and writes the report into the grid. Measured on the pinned engine:
-///   the report overflows the last row, `need_wait_return` is set, and the
-///   main loop parks on `Press ENTER` the moment `VimEnter` returns. Every
-///   *deferred* request is swallowed for as long as that prompt stands, view's
-///   own swap probe among them, so the session comes up on a screen of nvim's
-///   report with no account of the recovery anywhere and no engine answering.
-///
-/// So the `VimEnter` handler issues `:redraw` in exactly the second case,
-/// which repaints the buffer over the report and clears the pending
-/// hit-enter (`ex_redraw`'s own `need_wait_return = false`). Both terms are
-/// load-bearing: without `ext_messages` in the test, a startup would repaint
-/// over a report view had not decided about yet, and without the recovery
-/// term it would clear a hit-enter prompt raised by the *user's* config on
-/// every launch. `nvim_list_uis` is the predicate because it is nvim's own
-/// (`ui_has(kUIMessages)` is true when any attached UI carries it).
-///
-/// A swap met mid-session gets no redraw: the window is closed by then, and a
-/// hit-enter prompt there is ordinary nvim behavior that the user's next key
-/// answers.
-///
-/// # The recovery window, and why the reading is taken inside it
-///
-/// `v:errmsg` holds the last error raised at any point in the session, so on
-/// its own it cannot say whether a recovery went wrong -- and a session's
-/// arguments cannot say it either, since the two ways a swap gets replayed
-/// look nothing alike from `v:argv` (the prompt path carries no
-/// [`RECOVERY_ARG`], and every first launch after a crash takes it). What
-/// answers the question is the recovery itself, so these autocommands watch
-/// it happen.
-///
-/// The window opens where the recovery is decided and closes at `VimEnter`,
-/// with `v:errmsg` snapshotted as it opens. Every buffer event inside it
-/// compares `v:errmsg` against that snapshot, so what is recorded in
-/// `g:view_swap_error` is an error this recovery raised and never one that
-/// was already standing. Measured on the pinned engine: a corrupt swap raises
-/// its `E309` between the reads of a window opened this way, on both the
-/// prompt path and the [`RECOVERY_ARG`] path, and a config that raises `E313`
-/// on an ordinary launch opens no window at all.
-///
-/// Where that moment is differs by path, and only one of the two announces
-/// itself. The prompt path opens on the `SwapExists` answer, which nvim
-/// raises before it replays anything. A [`RECOVERY_ARG`] spawn raises no
-/// event at all before the replay: measured on the pinned engine with an
-/// event trace, the first autocommand of that startup is a `BufReadPre` that
-/// already carries the recovery's own `E308`, so a window opened there
-/// snapshots the error it exists to catch and compares it away. The last
-/// moment that provably precedes the replay is this `--cmd` itself -- nvim
-/// runs it before sourcing any config and before opening any file -- so a
-/// spawn carrying [`RECOVERY_ARG`] opens its window here, on a `v:errmsg`
-/// the same trace reads as empty.
-///
-/// The window is a span rather than one event because nvim reads the file
-/// more than once while recovering it -- the recovery's own error lands on
-/// the last of those reads, after a boundary drawn at any single read has
-/// already closed.
-///
-/// A window opened there spans the config sourcing that follows, and that is
-/// what `fault` bounds: it recognizes only the codes a recovery itself raises
-/// (`E305`-`E312`, plus the `E295` a swap read fault raises under one),
-/// never the `E300`-`E304` an ordinary session raises writing its own swap
-/// file. A config that cannot open a swap file of its own raises `E303`
-/// while the window is open, and it is not this recovery's to report.
-///
-/// `g:view_swap_read` is a separate mark, set by the first file read of a
-/// startup rather than by the window, because the reading below needs the
-/// two apart: a startup that opened a window and one that got as far as
-/// reading a file are the same thing on the prompt path and different things
-/// on a [`RECOVERY_ARG`] spawn, whose window is open before nvim has done
-/// anything at all. Its `BufReadPre` autocommand is deleted once `VimEnter`
-/// has run, so a file read later in the session runs none of view's.
-///
-/// A swap met mid-session opens nothing. `VimEnter` is the only close there
-/// is and it cannot fire twice, so a window opened after it would stay open
-/// for the rest of the session, recording every later error as a recovery's
-/// and counting every modified buffer as recovered work. The prompt is still
-/// answered -- an editor that parks on a dialog nobody can see is the hang
-/// this guard exists to prevent -- and nvim's own recovery report is left
-/// standing, since nothing asks for the redraw that takes it away.
-///
-/// `g:view_swap_recovered` counts the buffers that came back holding work the
-/// file on disk does not have, read off `&modified` at the close of the
-/// window. It counts recoveries that returned something, never prompts
-/// answered: a swap nvim could not read answers its prompt exactly like one
-/// it could, and counting the prompt is how a session ends up announcing work
-/// that is gone. `g:view_swap_paths` names those same buffers, so a notice can
-/// say which files came back.
-///
-/// # The reopen
-///
-/// A spawn built by [`EngineConfig::reopening`] carries [`REOPEN_ARM`] on the
-/// end of this chunk, which makes the `VimEnter` close edit every file of the
-/// argument list after the first before it closes the window, so each of
-/// their recoveries is read inside it. nvim loads only the first file of its
-/// argument list at startup, and a swap is recovered only for a buffer nvim
-/// loads. The close is `nested` so those edits raise `SwapExists` and the
-/// reads, and `:hide` keeps a recovered buffer loaded under a config that
-/// turns `'hidden'` off. It rides this `--cmd` because nvim allows ten `-c`
-/// arguments and a caller's own launch may already spend all of them.
-///
-/// # The folder the editor started in
-///
-/// The chunk also records the editor's working folder as
-/// `g:view_login_dir`, before any config is sourced. In a remote session
-/// that is the far login folder a relative `--remote` path names, and the
-/// far tree, picker and search resolve a relative root from it, whatever
-/// `:cd` a config or a person runs later. It rides this `--cmd` so it
-/// spends none of the nine a config may still use.
-///
-/// It records [`REMOTE_ROOT_VAR`] as `g:view_remote_root` too, empty where
-/// the variable is unset: the path `--remote` named, as typed, which a
-/// session's server keeps for every view that reattaches to it later. The
-/// path arrives as an environment variable so no byte of it is ever read
-/// as Lua or Vimscript.
-const SWAP_RECOVERY_CMD: &str = "lua \
-     vim.g.view_login_dir = vim.fn.getcwd() \
-     vim.g.view_remote_root = os.getenv('VIEW_REMOTE_ROOT') or '' \
-     local group = vim.api.nvim_create_augroup('view_swap_recovery', { clear = true }) \
-     local window = false \
-     local before = '' \
-     local reopen, reopening = false, false \
-     local function fault(err) \
-     local code = tonumber(err:match('^E(%d+):') or '') \
-     return code == 295 or (code ~= nil and code >= 305 and code <= 312) \
-     end \
-     local function open() \
-     if window then return end \
-     window = true \
-     before = vim.v.errmsg \
-     end \
-     local function grid_messages() \
-     for _, ui in ipairs(vim.api.nvim_list_uis()) do \
-     if ui.ext_messages then return false end \
-     end \
-     return true \
-     end \
-     local function look() \
-     if not window then return end \
-     vim.g.view_swap_reported = 1 \
-     local err = vim.v.errmsg \
-     if err ~= before then \
-     before = err \
-     if fault(err) then \
-     vim.g.view_swap_error = err \
-     vim.g.view_swap_empty = (vim.api.nvim_buf_line_count(0) == 1 \
-     and vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] == '') and 1 or 0 \
-     end \
-     end \
-     if vim.bo.modified and not vim.b.view_swap_counted then \
-     vim.b.view_swap_counted = true \
-     vim.g.view_swap_recovered = (vim.g.view_swap_recovered or 0) + 1 \
-     local paths = vim.g.view_swap_paths or {} \
-     table.insert(paths, vim.api.nvim_buf_get_name(0)) \
-     vim.g.view_swap_paths = paths \
-     end \
-     end \
-     if vim.tbl_contains(vim.v.argv, '-r') then open() end \
-     vim.api.nvim_create_autocmd('SwapExists', { \
-     group = group, \
-     pattern = '*', \
-     desc = 'Recover a swap file no live process still owns', \
-     callback = function() \
-     if vim.v.swapchoice ~= '' then return end \
-     vim.v.swapchoice = 'r' \
-     if vim.v.vim_did_enter == 0 or reopening then open() end \
-     end, \
-     }) \
-     local mark = vim.api.nvim_create_autocmd('BufReadPre', { \
-     group = group, \
-     pattern = '*', \
-     desc = 'Mark the startup that got as far as reading a file', \
-     callback = function() \
-     if vim.v.vim_did_enter == 0 then vim.g.view_swap_read = 1 end \
-     end, \
-     }) \
-     vim.api.nvim_create_autocmd({ 'BufReadPost', 'BufWinEnter' }, { \
-     group = group, \
-     pattern = '*', \
-     desc = 'Read what the recovery raised while it is still the recovery', \
-     callback = look, \
-     }) \
-     vim.api.nvim_create_autocmd('VimEnter', { \
-     group = group, \
-     desc = 'Close the recovery window the startup has finished', \
-     nested = true, \
-     callback = function() \
-     if reopen then \
-     reopening = true \
-     for i = 2, vim.fn.argc() do \
-     pcall(vim.cmd, 'hide ' .. i .. 'argument') \
-     end \
-     reopening = false \
-     end \
-     local recovering = window \
-     look() \
-     window = false \
-     pcall(vim.api.nvim_del_autocmd, mark) \
-     if recovering and grid_messages() then vim.cmd('redraw') end \
-     end, \
-     })";
-
 /// The byte size up to which the startup hook parses a buffer inline
 /// before nvim's first draw. The root parse is the whole document however
 /// few lines are visible, and the asynchronous path this bound refuses is
@@ -2140,14 +1872,14 @@ pub const COMBINED_PARSE_BYTES: usize = 16 * 1024;
 /// back and why the others did not. `entered` marks the final reading, taken
 /// after `VimEnter`.
 ///
-/// Almost every field is a read of what `SWAP_RECOVERY_CMD`'s autocommands
+/// Almost every field is a read of what `SWAP_RECOVERY_CHUNK`'s autocommands
 /// recorded while the recovery was happening, rather than a reconstruction
 /// afterwards from session-wide state. `recovered` is the buffers that came
 /// back holding work the file on disk does not have, `reported` says nvim
 /// replayed a swap at all -- and therefore wrote the multi-line report that
 /// sits over the buffer until something redraws it, which is view's own call
 /// wherever `ext_messages` routes that report to view rather than to the grid
-/// (see `SWAP_RECOVERY_CMD`) -- and `failure` is the
+/// (see `SWAP_RECOVERY_CHUNK`) -- and `failure` is the
 /// error the recovery raised, or empty.
 ///
 /// Asked twice per connection, and the two readings answer different halves.
@@ -2262,7 +1994,8 @@ pub const SWAP_RECOVERY_PROBE: &str = "[\
      get(g:, 'view_swap_empty', line('$') == 1 && getline(1) == ''), \
      v:vim_did_enter ? get(g:, 'view_swap_paths', []) : [], \
      v:vim_did_enter && !&swapfile, \
-     v:vim_did_enter]";
+     v:vim_did_enter, \
+     v:vim_did_enter ? get(g:, 'view_swap_kept', []) : []]";
 
 /// nvim's own crash-recovery flag, which view recognises on a caller's
 /// argument list and never adds to one.
@@ -2277,7 +2010,7 @@ pub const SWAP_RECOVERY_PROBE: &str = "[\
 /// attached looks alive until the user's first keystroke answers the prompt
 /// and takes the session out with exit code 1.
 ///
-/// [`SWAP_RECOVERY_CMD`] answers the same question where the disk is, on
+/// `SWAP_RECOVERY_CHUNK` answers the same question where the disk is, on
 /// both kinds of spawn, and needs no guess to do it -- so view passes no
 /// recovery flag at all and lets nvim's own swap lookup find what is there.
 /// Measured on the pinned engine, hermetic home, one operand holding an
@@ -2298,20 +2031,6 @@ pub const SWAP_RECOVERY_PROBE: &str = "[\
 /// shape ([`EngineConfig::attaches_late`]).
 const RECOVERY_ARG: &str = "-r";
 
-/// Appended to [`SWAP_RECOVERY_CMD`] for [`EngineConfig::reopening`], where
-/// it sets that chunk's own `reopen` flag.
-const REOPEN_ARM: &str = " reopen = true";
-
-/// The `--cmd` every spawn carries: [`SWAP_RECOVERY_CMD`], armed with
-/// [`REOPEN_ARM`] when the spawn reopens a session's files.
-fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
-    if cfg.reopen {
-        format!("{SWAP_RECOVERY_CMD}{REOPEN_ARM}").into()
-    } else {
-        SWAP_RECOVERY_CMD.into()
-    }
-}
-
 /// Builds the command `cfg` describes: the local `nvim --embed` child, or
 /// the `ssh` client that starts that same child on a remote host when
 /// [`EngineConfig::with_remote`] armed one. A local child listens on
@@ -2327,7 +2046,7 @@ fn swap_recovery_cmd(cfg: &EngineConfig) -> std::borrow::Cow<'static, str> {
 ///
 /// # The one `--cmd` this spends
 ///
-/// [`SWAP_RECOVERY_CMD`] rides every spawn as a `--cmd`, and nvim caps how
+/// `SWAP_RECOVERY_CHUNK` rides every spawn as a `--cmd`, and nvim caps how
 /// many of those it accepts. Measured against the pinned engine (v0.12.4):
 /// `--cmd` and `-c`/`+cmd` are budgeted separately at ten each, so a config
 /// whose [`EngineConfig::extra_args`] carry ten `-c` arguments is unaffected
@@ -2975,11 +2694,13 @@ mod config_tests {
     /// config and every `-c`, with the whole completion list.
     #[test]
     fn the_startup_command_defines_the_view_command() {
-        let cmd = late_attach_cmd(80, 24, None);
+        let whole = startup_cmd::whole_chunk("80", "24", "");
         assert!(
-            cmd.contains(crate::nvim_api::REGISTER_COMMAND_CHUNK),
-            "{cmd}"
+            whole.contains(crate::nvim_api::REGISTER_COMMAND_CHUNK),
+            "{whole}"
         );
+        let cmd = late_attach_cmd(80, 24, None);
+        assert!(cmd.contains("nvim_create_user_command(command, "), "{cmd}");
         assert!(
             cmd.contains(&crate::nvim_api::command_entries_lua()),
             "{cmd}"
@@ -2993,7 +2714,8 @@ mod config_tests {
     /// segment on every launch.
     #[test]
     fn the_startup_command_spawns_only_from_read_branch() {
-        let cmd = late_attach_cmd(80, 24, None);
+        // as it is written, since the regions below are found by the indent
+        let cmd = startup_cmd::whole_chunk("80", "24", "");
         let spawns: Vec<(usize, &str)> = [
             "vim.system",
             "jobstart",
@@ -3750,7 +3472,7 @@ mod config_tests {
             .with_remote(RemoteSpec::new("host"));
         let line = remote_line(&cfg);
         let answer = line
-            .find(&quoted(SWAP_RECOVERY_CMD))
+            .find(&quoted(swap_recovery::SWAP_RECOVERY_CHUNK))
             .expect("the swap answer must ride a remote spawn too");
         let file = line
             .find("'notes.md'")
@@ -4178,6 +3900,7 @@ mod config_tests {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::remote::shell_quote;
+    use super::swap_recovery::{REOPEN_ARM, SWAP_RECOVERY_CHUNK};
     use super::*;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::ExitStatusExt;
@@ -4484,14 +4207,14 @@ mod tests {
     /// that goes the wrong way ends the replacement at nvim's hit-enter
     /// prompt on the `E305` its recovery raised. Every configuration below
     /// is one an earlier build handed `-r`; what recovers them now is
-    /// [`SWAP_RECOVERY_CMD`], on the host that holds the file.
+    /// `SWAP_RECOVERY_CHUNK`, on the host that holds the file.
     #[test]
     fn no_spawn_view_shapes_carries_nvims_recovery_flag() {
         // read off the built command rather than off `extra_args`, so the
         // remote branch is asked about the one string its far-side shell
         // re-parses rather than about a list that never crosses. The remote
         // half splits on the join rather than searching for the quoted flag,
-        // because `SWAP_RECOVERY_CMD` carries `'-r'` in its own text
+        // because `SWAP_RECOVERY_CHUNK` carries `'-r'` in its own text
         let carries = |cfg: &EngineConfig| {
             build_command(cfg, None, true)
                 .expect("these configs all build a command")
@@ -4630,7 +4353,7 @@ mod tests {
             .collect();
         assert_eq!(
             spawned,
-            args(&["--embed", "--cmd", SWAP_RECOVERY_CMD, "notes.md"]),
+            args(&["--embed", "--cmd", SWAP_RECOVERY_CHUNK, "notes.md"]),
             "the swap answer must ride every spawn, ahead of its files"
         );
     }
@@ -4657,7 +4380,7 @@ mod tests {
             .collect();
         let slots = spawned.iter().filter(|arg| *arg == "-c").count();
         assert_eq!(slots, 10, "the reopen spent a -c slot: {spawned:?}");
-        let armed = format!("{SWAP_RECOVERY_CMD}{REOPEN_ARM}");
+        let armed = format!("{SWAP_RECOVERY_CHUNK}{REOPEN_ARM}");
         assert_eq!(
             spawned.get(2).and_then(|arg| arg.to_str()),
             Some(armed.as_str()),
@@ -4685,14 +4408,14 @@ mod tests {
     #[test]
     fn the_swap_answer_is_grouped_and_answers_only_an_unclaimed_prompt() {
         assert!(
-            SWAP_RECOVERY_CMD.contains("nvim_create_augroup('view_swap_recovery'"),
+            SWAP_RECOVERY_CHUNK.contains("nvim_create_augroup('view_swap_recovery'"),
             "an ungrouped autocommand is deleted by a vimrc's bare autocmd!: \
-             {SWAP_RECOVERY_CMD}"
+             {SWAP_RECOVERY_CHUNK}"
         );
         assert!(
-            SWAP_RECOVERY_CMD.contains("if vim.v.swapchoice ~= '' then return end"),
+            SWAP_RECOVERY_CHUNK.contains("if vim.v.swapchoice ~= '' then return end"),
             "an unconditional answer overrules nvim's own verdict on a swap \
-             a live process still owns: {SWAP_RECOVERY_CMD}"
+             a live process still owns: {SWAP_RECOVERY_CHUNK}"
         );
     }
 
@@ -4702,8 +4425,8 @@ mod tests {
     #[test]
     fn the_remote_root_crosses_by_the_variable_the_chunk_reads() {
         assert!(
-            SWAP_RECOVERY_CMD.contains(&format!("os.getenv('{REMOTE_ROOT_VAR}')")),
-            "{SWAP_RECOVERY_CMD}"
+            SWAP_RECOVERY_CHUNK.contains(&format!("os.getenv('{REMOTE_ROOT_VAR}')")),
+            "{SWAP_RECOVERY_CHUNK}"
         );
         let named = EngineConfig::default().with_remote_root(Some("~/src"));
         assert!(named
@@ -4722,10 +4445,10 @@ mod tests {
     #[test]
     fn the_recovery_redraw_needs_both_a_recovery_and_a_grid_message_area() {
         assert!(
-            SWAP_RECOVERY_CMD
+            SWAP_RECOVERY_CHUNK
                 .contains("if recovering and grid_messages() then vim.cmd('redraw') end"),
             "the recovery redraw lost a term it cannot be issued without: \
-             {SWAP_RECOVERY_CMD}"
+             {SWAP_RECOVERY_CHUNK}"
         );
     }
 

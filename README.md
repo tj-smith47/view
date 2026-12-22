@@ -109,7 +109,7 @@ the same on another machine over SSH. See
 **Your work survives a crash.** If the engine hangs or crashes underneath
 view, it is interrupted or restarted with your buffers restored, and the
 screen never goes blank. Unsaved changes come back when swap files are on,
-as they are by default.
+as they are by default. See [`docs/recovery.md`](docs/recovery.md).
 
 ![a line typed and left unsaved, the hang banner, then the same buffer back after a restart with the typed line in it](assets/tapes/engine-restart.gif)
 

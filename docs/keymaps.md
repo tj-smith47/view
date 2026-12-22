@@ -994,7 +994,7 @@ When the editor stops answering keys, a banner offers these:
 | key | does |
 | --- | --- |
 | `<C-c>` | interrupts what the editor is doing and keeps it running |
-| `<F5>` | restarts the editor, recovering what its swap files held |
+| `<F5>` | restarts the editor and brings unsaved text back ([docs/recovery.md](recovery.md)) |
 | `<Esc>` | closes the banner and leaves the editor as it is |
 | `<C-q>` | quits view, offered once the editor's connection has closed |
 

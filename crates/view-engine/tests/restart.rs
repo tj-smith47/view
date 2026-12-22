@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(unix)]
 use view_engine::process::RemoteSpec;
-use view_engine::process::{Engine, EngineConfig, SWAP_RECOVERY_PROBE};
+use view_engine::process::{
+    Engine, EngineConfig, ShutdownPath, SWAP_COPIES_CHUNK, SWAP_RECOVERY_PROBE,
+};
 
 mod common;
 
@@ -67,6 +69,10 @@ fn session(dir: &Path) -> EngineConfig {
         .with_arg("--clean")
         .with_arg("--cmd")
         .with_arg(pin_swap_dir(dir))
+        // a launch from view carries it in the late attach, which no test
+        // here makes
+        .with_arg("--cmd")
+        .with_arg(format!("lua {SWAP_COPIES_CHUNK}"))
         .with_env("XDG_STATE_HOME", dir.join("state"))
         .with_shutdown_timeout(Duration::from_millis(500))
 }
@@ -1465,7 +1471,7 @@ fn spawned_with(engine: &Engine, flag: &str) -> bool {
 /// one shell-quoted string joined with spaces.
 ///
 /// The remote half splits rather than searching for the quoted flag, because
-/// `SWAP_RECOVERY_CMD` carries `'-r'` in its own text -- it is the argv test
+/// `SWAP_RECOVERY_CHUNK` carries `'-r'` in its own text -- it is the argv test
 /// that opens the recovery window -- and a substring match reads every spawn
 /// as recovering.
 #[cfg(unix)]
@@ -1527,3 +1533,1136 @@ fn assert_os_agrees(engine: &Engine) {
 /// platform.
 #[cfg(not(target_os = "linux"))]
 fn assert_os_agrees(_engine: &Engine) {}
+
+/// The answer to `expr`, as nvim's `string()` writes it.
+fn text(engine: &Engine, expr: &str) -> String {
+    engine
+        .handle
+        .request_timeout(
+            "nvim_eval",
+            vec![rmpv::Value::from(format!("string({expr})"))],
+            common::rpc_deadline(),
+        )
+        .unwrap_or_else(|error| panic!("{expr}: {error:?}"))
+        .as_str()
+        .expect("string() answers with a string")
+        .to_owned()
+}
+
+fn command(engine: &Engine, line: &str) {
+    engine
+        .handle
+        .request_timeout("nvim_command", vec![line.into()], common::rpc_deadline())
+        .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+}
+
+/// An engine started from `cfg` with a UI attached.
+fn attached(cfg: EngineConfig) -> Engine {
+    let engine = Engine::spawn(cfg).unwrap();
+    engine
+        .handle
+        .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+        .unwrap();
+    engine
+}
+
+/// `file` open in a running editor: from its start, or through an `:edit`
+/// made later.
+fn opened(dir: &Path, file: &Path, mid_session: bool) -> Engine {
+    if !mid_session {
+        return attached(editing(dir, file));
+    }
+    let engine = attached(session(dir));
+    command(&engine, &format!("edit {}", file.display()));
+    engine
+}
+
+/// [`editing`] with `lua` run ahead of it, which stands in for a disk or a
+/// kill the editor meets while it works on its swap files.
+fn editing_with(dir: &Path, file: &Path, lua: &str) -> EngineConfig {
+    session(dir)
+        .with_arg("--cmd")
+        .with_arg(format!("lua {lua}"))
+        .with_arg(file)
+}
+
+/// The endings of the swap files under `dir`, sorted.
+fn swap_endings(dir: &Path) -> Vec<String> {
+    let mut endings: Vec<String> = swap_files(dir)
+        .iter()
+        .filter_map(|path| Some(path.extension()?.to_string_lossy().into_owned()))
+        .collect();
+    endings.sort();
+    endings
+}
+
+/// The swap file under `dir` that ends in `ending`.
+fn swap_ending_in(dir: &Path, ending: &str) -> PathBuf {
+    swap_files(dir)
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|had| had == ending))
+        .unwrap_or_else(|| panic!("no .{ending} among {:?}", swap_endings(dir)))
+}
+
+/// Ends the editor without saving, which removes its own swap files.
+fn quit(engine: Engine) {
+    let pid = engine.pid();
+    let outcome = engine.shutdown().unwrap();
+    assert_eq!(outcome.path, ShutdownPath::Graceful, "{outcome:?}");
+    wait_until_gone(pid);
+}
+
+/// Whether view says unsaved text is still in a swap file, on whichever
+/// of its two routes the open took.
+fn told_of_copies(engine: &Engine, mid_session: bool) -> bool {
+    if mid_session {
+        text(engine, "execute('messages')").contains("is still in a swap file")
+    } else {
+        text(engine, "get(g:, 'view_swap_kept', [])") != "[]"
+    }
+}
+
+/// Lines enough for several blocks of a swap file, each holding `word`.
+const LINES: usize = 3000;
+
+/// Replaces the whole buffer with [`LINES`] lines of `word` and leaves them
+/// in the swap file alone.
+fn type_lines(engine: &Engine, word: &str) {
+    command(
+        engine,
+        &format!(
+            "call setline(1, map(range({LINES}), '\"{word} \" .. v:val .. repeat(\"x\", 40)'))"
+        ),
+    );
+    command(engine, "preserve");
+}
+
+/// How many lines of the buffer hold `word`, out of how many.
+fn lines_of(engine: &Engine, word: &str) -> (u64, u64) {
+    (
+        number(
+            engine,
+            &format!("len(filter(getline(1, '$'), 'v:val =~# \"^{word} \"'))"),
+        ),
+        number(engine, "line('$')"),
+    )
+}
+
+/// Every line of [`type_lines`], as [`lines_of`] counts them.
+const WHOLE: (u64, u64) = (LINES as u64, LINES as u64);
+
+/// A file of [`LINES`] lines, so text taken from it by mistake is told from
+/// text that came out of a swap file.
+fn many_lines(dir: &Path) -> PathBuf {
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk 0\n".repeat(LINES)).unwrap();
+    file
+}
+
+/// A recovery the person saved is over: the file opens as it was saved, with
+/// no swap file left to bring the older text back.
+fn saved_work_stays_saved(dir: &Path, file: &Path, open: impl Fn() -> EngineConfig) {
+    std::fs::write(file, "disk\n").unwrap();
+    crash_with_unsaved_edit(dir, file, "lost");
+    let engine = attached(open());
+    assert_eq!(first_line(&engine), "lost");
+    engine.handle.input("ggOnewer<Esc>").unwrap();
+    assert_eq!(first_line(&engine), "newer");
+    command(&engine, "write");
+    assert_eq!(swap_endings(dir), ["swp"]);
+    quit(engine);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "newer\nlost\n");
+
+    let engine = attached(open());
+    assert_eq!(
+        first_line(&engine),
+        "newer",
+        "the open brought back the text from before the save"
+    );
+    assert_eq!(number(&engine, "&modified"), 0);
+    assert_eq!(swap_events(&engine), 0);
+    assert_eq!(swap_failure(&engine), "");
+    quit(engine);
+    assert_eq!(swap_files(dir), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn work_saved_after_a_recovery_is_what_the_next_open_shows() {
+    let dir = scratch("saved-after-recovery");
+    let file = dir.join("doc.txt");
+    saved_work_stays_saved(&dir, &file, || editing(&dir, &file));
+}
+
+#[cfg(unix)]
+#[test]
+fn work_saved_after_a_far_recovery_is_what_the_next_open_shows() {
+    let dir = scratch("far-saved-after-recovery");
+    let file = dir.join("doc.txt");
+    saved_work_stays_saved(&dir, &file, || editing_over_ssh(&dir, &file));
+}
+
+/// Two crashes before any save. The second open meets both copies, asks
+/// nothing, and shows the text of the later one with no line taken from the
+/// disk. The save then ends it: the older copy stays readable and never comes
+/// back over the saved file.
+#[test]
+fn a_second_crash_before_a_save_brings_back_the_newest_text_and_asks_nothing() {
+    for mid_session in [false, true] {
+        let dir = scratch(&format!("crash-twice-{mid_session}"));
+        let file = many_lines(&dir);
+        let engine = opened(&dir, &file, mid_session);
+        type_lines(&engine, "first");
+        crash(engine);
+
+        let engine = opened(&dir, &file, mid_session);
+        assert_eq!(lines_of(&engine, "first"), WHOLE, "{mid_session}");
+        // one typed key writes the swap file as it stands, with none of the
+        // renumbering a `:preserve` does
+        command(&engine, "set updatecount=1");
+        engine.handle.input("ggOsecond 0<Esc>").unwrap();
+        assert_eq!(first_line(&engine), "second 0", "{mid_session}");
+        crash(engine);
+        assert_eq!(swap_endings(&dir), ["swo", "swp"], "{mid_session}");
+
+        let engine = opened(&dir, &file, mid_session);
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), "second 0", "{mid_session}");
+        assert_eq!(
+            lines_of(&engine, "first"),
+            (WHOLE.0, WHOLE.1 + 1),
+            "{mid_session}: some lines came from the disk"
+        );
+        assert!(told_of_copies(&engine, mid_session), "{mid_session}");
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(swap_endings(&dir), ["swo"], "{mid_session}");
+
+        let engine = opened(&dir, &file, mid_session);
+        assert_eq!(first_line(&engine), "second 0", "{mid_session}");
+        assert_eq!(number(&engine, "&modified"), 0, "{mid_session}");
+        quit(engine);
+    }
+}
+
+/// Text typed after the save is recovered too: the buffer is back on the one
+/// swap file name nvim looks at.
+#[test]
+fn a_crash_after_the_save_brings_back_what_was_typed_since() {
+    let dir = scratch("crash-after-save");
+    let file = many_lines(&dir);
+    let engine = opened(&dir, &file, false);
+    type_lines(&engine, "first");
+    crash(engine);
+    let engine = opened(&dir, &file, false);
+    command(&engine, "write");
+    type_lines(&engine, "later");
+    crash(engine);
+    let engine = opened(&dir, &file, false);
+    assert_eq!(lines_of(&engine, "later"), WHOLE);
+    assert_eq!(number(&engine, "&modified"), 1);
+}
+
+/// Writes `host` over the host name in the header of the swap file at
+/// `swap`, as an editor in a container or on another machine leaves it.
+fn from_host(swap: &Path, host: &str) {
+    let mut bytes = std::fs::read(swap).unwrap();
+    // `struct block0`: two bytes of id, ten of version, sixteen of numbers
+    // and forty of user name come before forty of host name
+    let at = 68;
+    bytes[at..at + 40].fill(0);
+    bytes[at..at + host.len()].copy_from_slice(host.as_bytes());
+    std::fs::write(swap, bytes).unwrap();
+}
+
+/// nvim reads the owner of another host's swap file as gone. It is brought
+/// back as before, the person is told, and no save removes or moves it.
+#[test]
+fn a_swap_file_from_another_host_is_kept_and_named() {
+    for mid_session in [false, true] {
+        let dir = scratch(&format!("other-host-{mid_session}"));
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "theirs");
+        let swap = swap_ending_in(&dir, "swp");
+        from_host(&swap, "elsewhere");
+        let before = std::fs::read(&swap).unwrap();
+
+        let engine = opened(&dir, &file, mid_session);
+        assert_eq!(first_line(&engine), "theirs", "{mid_session}");
+        assert!(told_of_copies(&engine, mid_session), "{mid_session}");
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(std::fs::read(&swap).unwrap(), before, "{mid_session}");
+    }
+}
+
+/// A copy a running editor holds is neither read nor touched, whichever name
+/// it has.
+#[test]
+fn a_swap_file_a_running_editor_holds_is_left_alone() {
+    for beside_a_crash in [false, true] {
+        let dir = scratch(&format!("live-{beside_a_crash}"));
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, "disk\n").unwrap();
+        if beside_a_crash {
+            crash_with_unsaved_edit(&dir, &file, "crashed");
+        }
+        let answer = "vim.api.nvim_create_autocmd('SwapExists', { \
+                      callback = function() vim.v.swapchoice = 'e' end })";
+        let running = attached(editing_with(&dir, &file, answer));
+        write_unsaved_edit(&running, "running");
+        let held = swap_ending_in(&dir, if beside_a_crash { "swo" } else { "swp" });
+
+        let engine = opened(&dir, &file, false);
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), "disk", "{beside_a_crash}");
+        assert_eq!(told_of_copies(&engine, false), beside_a_crash);
+        command(&engine, "write");
+        quit(engine);
+        assert!(held.exists(), "{beside_a_crash}");
+        assert_eq!(first_line(&running), "running", "{beside_a_crash}");
+        quit(running);
+    }
+}
+
+/// A swap file that names another file: a folder copied with the swap files
+/// in it. The save goes to the file that was opened, and nothing is deleted.
+#[test]
+fn a_save_after_a_recovery_never_lands_in_another_file() {
+    for crashes in [1, 2] {
+        let dir = scratch(&format!("copied-folder-{crashes}"));
+        let (one, two) = (dir.join("one"), dir.join("two"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let file = one.join("doc.txt");
+        std::fs::write(&file, "disk\n").unwrap();
+        let beside = |file: &Path| {
+            session(&dir)
+                .with_arg("--cmd")
+                .with_arg("set directory=.")
+                .with_arg(file)
+        };
+        for _ in 0..crashes {
+            let engine = attached(beside(&file));
+            write_unsaved_edit(&engine, "unsaved");
+            crash(engine);
+        }
+        let mut copied = 0;
+        for entry in std::fs::read_dir(&one).unwrap().flatten() {
+            std::fs::copy(entry.path(), two.join(entry.file_name())).unwrap();
+            copied += 1;
+        }
+        assert_eq!(copied, 1 + crashes);
+
+        let moved = two.join("doc.txt");
+        let engine = attached(beside(&moved));
+        assert_not_parked(&engine);
+        assert!(told_of_copies(&engine, false), "{crashes}");
+        assert_eq!(
+            text(&engine, "expand('%:p')"),
+            format!("'{}'", moved.display())
+        );
+        write_unsaved_edit(&engine, "saved here");
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "disk\n");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "saved here\n");
+        assert_eq!(std::fs::read_dir(&two).unwrap().count(), copied);
+    }
+}
+
+/// nvim expands a `$` in the name it takes from a header, and reads `[id]` in
+/// a file name as a pattern. The first opens as it is on disk with a notice,
+/// the second is recovered, and the buffer keeps its name either way.
+#[cfg(unix)]
+#[test]
+fn a_name_nvim_would_expand_keeps_the_buffer_on_its_own_file() {
+    for (name, shown) in [("cost$HOME.txt", "disk"), ("[id].txt", "unsaved")] {
+        for crashes in [1, 2] {
+            let dir = scratch(&format!("odd-name-{shown}-{crashes}"));
+            let file = dir.join(name);
+            std::fs::write(&file, "disk\n").unwrap();
+            for _ in 0..crashes {
+                crash_with_unsaved_edit(&dir, &file, "unsaved");
+            }
+            let engine = attached(editing(&dir, &file));
+            assert_not_parked(&engine);
+            assert_eq!(first_line(&engine), shown, "{name} {crashes}");
+            assert_eq!(
+                text(&engine, "bufname()"),
+                format!("'{}'", file.display()),
+                "{name} {crashes}"
+            );
+            assert_eq!(
+                told_of_copies(&engine, false),
+                shown == "disk" || crashes == 2,
+                "{name} {crashes}"
+            );
+            quit(engine);
+        }
+    }
+}
+
+/// A swap file that cannot be read whole stays where it is after a save,
+/// byte for byte.
+#[test]
+fn a_recovery_that_raised_an_error_deletes_nothing() {
+    for (code, bytes) in [("", 0), ("E309", 4096), ("E312", 8192)] {
+        for mid_session in [false, true] {
+            let case = format!("fault-{bytes}-{mid_session}");
+            let dir = scratch(&case);
+            let file = many_lines(&dir);
+            let engine = opened(&dir, &file, false);
+            type_lines(&engine, "first");
+            crash(engine);
+            let swap = swap_ending_in(&dir, "swp");
+            let whole = std::fs::read(&swap).unwrap();
+            std::fs::write(&swap, &whole[..bytes]).unwrap();
+
+            let (engine, said) = if mid_session {
+                let engine = attached(session(&dir));
+                // nvim hands the error of a read to whoever asked for it
+                let answer = engine.handle.request_timeout(
+                    "nvim_command",
+                    vec![format!("edit {}", file.display()).into()],
+                    common::rpc_deadline(),
+                );
+                assert_not_parked(&engine);
+                let shown = text(&engine, "execute('messages')");
+                (engine, format!("{answer:?} {shown}"))
+            } else {
+                let engine = attached(editing(&dir, &file));
+                assert_not_parked(&engine);
+                let shown = swap_failure(&engine);
+                (engine, shown)
+            };
+            assert!(said.contains(code), "{case}: {said}");
+            command(&engine, "write!");
+            quit(engine);
+            assert_eq!(std::fs::read(&swap).unwrap(), whole[..bytes], "{case}");
+        }
+    }
+}
+
+/// The newest copy is half written, or a buffer already has its name so that
+/// nvim refuses to read it (`E95`). The next older one comes back whole, and
+/// the one that was not read survives the save.
+#[test]
+fn a_copy_that_was_not_read_is_never_deleted() {
+    for refused in [false, true] {
+        let dir = scratch(&format!("not-read-{refused}"));
+        let file = many_lines(&dir);
+        for word in ["first", "second"] {
+            let engine = attached(editing(&dir, &file));
+            type_lines(&engine, word);
+            crash(engine);
+        }
+        let newest = swap_ending_in(&dir, "swo");
+        let engine = if refused {
+            let engine = attached(session(&dir));
+            let add = format!(
+                "call bufload(bufadd('{}'))",
+                newest.display().to_string().replace('\'', "''")
+            );
+            command(&engine, &add);
+            command(&engine, &format!("edit {}", file.display()));
+            engine
+        } else {
+            let whole = std::fs::read(&newest).unwrap();
+            std::fs::write(&newest, &whole[..4096]).unwrap();
+            attached(editing(&dir, &file))
+        };
+        let before = std::fs::read(&newest).unwrap();
+        assert_not_parked(&engine);
+        assert_eq!(lines_of(&engine, "first"), WHOLE, "{refused}");
+        assert_eq!(swap_failure(&engine), "", "{refused}");
+        assert!(told_of_copies(&engine, refused), "{refused}");
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(std::fs::read(&newest).unwrap(), before, "{refused}");
+    }
+}
+
+/// Only a write of the whole buffer to its own file is a save.
+#[test]
+fn a_write_that_is_no_save_deletes_nothing() {
+    let dir = scratch("no-save");
+    let file = many_lines(&dir);
+    let engine = attached(editing(&dir, &file));
+    type_lines(&engine, "first");
+    crash(engine);
+
+    let engine = attached(editing(&dir, &file));
+    let old = swap_ending_in(&dir, "swp");
+    let other = dir.join("other.txt");
+    for line in [
+        format!("write {}", other.display()),
+        "1,2write!".to_owned(),
+        "set nomodified".to_owned(),
+        "1,2write!".to_owned(),
+        "set cpoptions+=+".to_owned(),
+        format!("write! {}", other.display()),
+    ] {
+        command(&engine, &line);
+        assert!(old.exists(), "{line}");
+        assert_eq!(swap_endings(&dir), ["swo", "swp"], "{line}");
+    }
+    command(&engine, "write!");
+    assert_eq!(swap_endings(&dir), ["swp"]);
+    quit(engine);
+    assert_eq!(swap_files(&dir), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_swap_file_that_cannot_be_deleted_is_reported_once() {
+    let dir = scratch("delete-refused");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "lost");
+    let refuse = "vim.uv.fs_unlink = function() return nil, 'EPERM' end";
+    let engine = attached(editing_with(&dir, &file, refuse));
+    let said = |engine: &Engine| {
+        text(engine, "execute('messages')")
+            .matches("The old swap file of doc.txt could not be removed.")
+            .count()
+    };
+    command(&engine, "write");
+    assert_eq!(said(&engine), 1);
+    command(&engine, "write");
+    assert_eq!(said(&engine), 1);
+    assert_eq!(swap_endings(&dir), ["swo", "swp"]);
+}
+
+/// The editor ends itself at each moment view's own Lua works on the swap
+/// files. The next open asks nothing and shows the text every time, from the
+/// swap file before the save and from the saved file after it.
+#[cfg(unix)]
+#[test]
+fn a_kill_while_the_swap_files_change_loses_nothing() {
+    let kill = "vim.uv.kill(vim.uv.os_getpid(), 'sigkill')";
+    let at = |line: &str, turn: u8, after: bool| {
+        let (before, after) = if after { ("", kill) } else { (kill, "") };
+        format!(
+            "local cmd, seen = vim.cmd, 0 \
+             vim.cmd = setmetatable({{}}, {{ __index = cmd, \
+             __call = function(_, line, ...) \
+             local hit = type(line) == 'string' \
+             and line:find('{line}', 1, true) \
+             seen = seen + (hit and 1 or 0) \
+             hit = hit and seen == {turn} \
+             if hit then {before} end \
+             local got = cmd(line, ...) \
+             if hit then {after} end \
+             return got end }})"
+        )
+    };
+    let unlink = |body: &str| {
+        format!("local call = vim.uv.fs_unlink vim.uv.fs_unlink = function(...) {body} end")
+    };
+    let moments = [
+        ("recovered", at("silent preserve", 1, false), false),
+        ("blocks-written", at("silent preserve", 1, true), false),
+        ("pointers-written", at("silent preserve", 2, true), false),
+        ("marked", at("setlocal modified", 1, true), false),
+        ("saved", unlink(kill), true),
+        ("deleted", unlink(&format!("call(...) {kill}")), true),
+        ("closed", at("setlocal noswapfile", 1, true), true),
+        ("reopened", at("setlocal swapfile", 1, true), true),
+    ];
+    let cases = moments
+        .iter()
+        .flat_map(|moment| [(moment, false), (moment, true)]);
+    for ((moment, lua, saved), mid_session) in cases {
+        let saved = *saved;
+        let dir = scratch(&format!("kill-{moment}-{mid_session}"));
+        let file = many_lines(&dir);
+        let engine = attached(editing(&dir, &file));
+        type_lines(&engine, "first");
+        crash(engine);
+
+        let engine = Engine::spawn(editing_with(&dir, &file, lua)).unwrap();
+        let pid = engine.pid();
+        // the editor dies inside one of these requests
+        let _ = engine.handle.ui_attach(80, 24, view_engine::UI_EXT_OPTIONS);
+        if saved {
+            let _ = engine.handle.request_timeout(
+                "nvim_command",
+                vec!["write".into()],
+                common::rpc_deadline(),
+            );
+        }
+        wait_until_not_running(pid);
+        drop(engine);
+        wait_until_gone(pid);
+
+        let engine = opened(&dir, &file, mid_session);
+        assert_not_parked(&engine);
+        assert_eq!(lines_of(&engine, "first"), WHOLE, "{moment}");
+        assert_eq!(
+            number(&engine, "&modified"),
+            u64::from(!saved),
+            "{moment}: {:?}",
+            swap_endings(&dir)
+        );
+        command(&engine, "call setline(1, 'edited since')");
+        command(&engine, "write");
+        quit(engine);
+        let engine = opened(&dir, &file, mid_session);
+        assert_eq!(first_line(&engine), "edited since", "{moment}");
+        assert_eq!(number(&engine, "&modified"), 0, "{moment}");
+        quit(engine);
+    }
+}
+
+/// A `SwapExists` handler in the person's own config runs after view's and
+/// its answer is the one that counts, with one copy and with two.
+#[test]
+fn the_answer_of_a_handler_in_the_config_is_kept() {
+    for (answer, endings) in [("o", 1), ("e", 1), ("d", 0)] {
+        for crashes in [1, 2] {
+            let case = format!("own-answer-{answer}-{crashes}");
+            let dir = scratch(&case);
+            let file = dir.join("doc.txt");
+            std::fs::write(&file, "disk\n").unwrap();
+            for _ in 0..crashes {
+                crash_with_unsaved_edit(&dir, &file, "unsaved");
+            }
+            let own = format!(
+                "vim.api.nvim_create_autocmd('SwapExists', {{ \
+                 callback = function() vim.v.swapchoice = '{answer}' end }})"
+            );
+            let engine = attached(editing_with(&dir, &file, &own));
+            assert_not_parked(&engine);
+            assert_eq!(first_line(&engine), "disk", "{case}");
+            assert_eq!(swap_endings(&dir).len(), crashes + endings, "{case}");
+            // nothing was recovered, so a save has nothing to clear
+            let before = swap_files(&dir).len();
+            if answer != "o" {
+                command(&engine, "write");
+            }
+            assert_eq!(swap_files(&dir).len(), before, "{case}");
+        }
+    }
+}
+
+/// An `.svg` is read by view's own hand-off, which carries the answer to the
+/// read it makes and fires fewer read events than nvim does.
+#[test]
+fn an_edited_image_source_is_recovered_and_its_swap_file_goes_with_the_save() {
+    for crashes in [1, 2] {
+        let dir = scratch(&format!("handoff-{crashes}"));
+        let file = dir.join("drawing.svg");
+        std::fs::write(&file, "<svg/>\n").unwrap();
+        for turn in 1..=crashes {
+            crash_with_unsaved_edit(&dir, &file, &format!("<svg>{turn}</svg>"));
+        }
+        let engine = attached(session(&dir));
+        engine.handle.register_open_handoff(true, true).unwrap();
+        command(&engine, &format!("edit {}", file.display()));
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), format!("<svg>{crashes}</svg>"));
+        assert_eq!(number(&engine, "line('$')"), 1);
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(swap_endings(&dir).len(), crashes - 1);
+    }
+}
+
+/// An open that meets no swap file reads none of the recovery's Lua.
+#[test]
+fn an_open_with_nothing_to_recover_starts_no_recovery() {
+    let dir = scratch("nothing-to-recover");
+    let file = many_lines(&dir);
+    let engine = attached(editing(&dir, &file));
+    command(&engine, "write");
+    assert_eq!(number(&engine, "exists('#view_swap_copies')"), 0);
+    assert!(!told_of_copies(&engine, false));
+    quit(engine);
+
+    crash_with_unsaved_edit(&dir, &file, "lost");
+    let engine = attached(editing(&dir, &file));
+    assert_eq!(number(&engine, "exists('#view_swap_copies')"), 1);
+}
+
+/// Two folders in `'directory'`, each with a copy of the file. nvim would ask
+/// which one to read.
+fn two_folders(dir: &Path, file: &Path) -> EngineConfig {
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    session(dir)
+        .with_arg("--cmd")
+        .with_arg(format!(
+            "lua vim.o.directory = [[{}//,{}//]]",
+            swap_dir(dir).display(),
+            dir.join("other").display()
+        ))
+        .with_arg(file)
+}
+
+/// The copy in the first folder is read and goes with the save. The other one
+/// is neither read nor removed, and nothing is asked, whatever the first copy
+/// is like.
+#[test]
+fn a_copy_in_a_second_swap_folder_is_never_asked_about_or_deleted() {
+    let cases = [
+        ("mine", "doc.txt", "mine", 0),
+        ("another-host", "doc.txt", "mine", 1),
+        ("not-a-swap-file", "doc.txt", "disk", 1),
+        ("odd-name", "doc ~x.txt", "disk", 1),
+    ];
+    for (case, name, shown, left) in cases {
+        let dir = scratch(&format!("two-folders-{case}"));
+        let file = dir.join(name);
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "other");
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let swap = swap_ending_in(&dir, "swp");
+        let other = other.join(swap.file_name().unwrap());
+        std::fs::rename(&swap, &other).unwrap();
+        crash_with_unsaved_edit(&dir, &file, "mine");
+        match case {
+            "another-host" => from_host(&swap, "elsewhere"),
+            "not-a-swap-file" => std::fs::write(&swap, "nothing").unwrap(),
+            _ => {}
+        }
+        let before = std::fs::read(&other).unwrap();
+
+        let engine = attached(two_folders(&dir, &file));
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), shown, "{case}");
+        assert_eq!(told_of_copies(&engine, false), left == 1, "{case}");
+        engine.handle.input("Gotyped<Esc>").unwrap();
+        assert_eq!(number(&engine, "line('$')"), 2, "{case}");
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(swap_files(&dir).len(), left, "{case}");
+        assert_eq!(std::fs::read(&other).unwrap(), before, "{case}");
+    }
+}
+
+/// Two editors open one crashed file at the same moment, and one of them
+/// saves. The unsaved text is in the file or in a swap file afterwards.
+#[test]
+fn two_editors_that_open_a_crashed_file_together_lose_nothing() {
+    let dir = scratch("opened-together");
+    let file = dir.join("doc.txt");
+    for round in 0..10 {
+        for swap in swap_files(&dir) {
+            std::fs::remove_file(swap).unwrap();
+        }
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "unsaved");
+        let start = std::sync::Barrier::new(2);
+        let open = || {
+            let engine = Engine::spawn(editing(&dir, &file)).unwrap();
+            start.wait();
+            engine
+                .handle
+                .ui_attach(80, 24, view_engine::UI_EXT_OPTIONS)
+                .unwrap();
+            engine
+        };
+        let (one, two) = std::thread::scope(|scope| {
+            let two = scope.spawn(open);
+            (open(), two.join().unwrap())
+        });
+        assert_not_parked(&one);
+        assert_not_parked(&two);
+        one.handle.input("Gotyped<Esc>").unwrap();
+        assert_eq!(number(&one, "line('$')"), 2, "{round}");
+        command(&one, "write!");
+        crash(one);
+        crash(two);
+        let holds = |path: &Path| {
+            let bytes = std::fs::read(path).unwrap();
+            bytes.windows(7).any(|at| at == b"unsaved")
+        };
+        assert!(
+            holds(&file) || swap_files(&dir).iter().any(|swap| holds(swap)),
+            "round {round}: the unsaved text is in no file"
+        );
+    }
+}
+
+/// The buffer is read again before the save: from an older copy, from the
+/// disk after another program changed the file, or by an `:edit!` no
+/// autocommand sees. The save then writes other text, and the copy stays.
+#[test]
+fn a_buffer_read_again_before_the_save_keeps_the_swap_file() {
+    for case in ["recover", "changed", "unseen"] {
+        let dir = scratch(&format!("read-again-{case}"));
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, "disk\n").unwrap();
+        crash_with_unsaved_edit(&dir, &file, "older");
+        crash_with_unsaved_edit(&dir, &file, "newer");
+        let newest = swap_ending_in(&dir, "swo");
+        let before = std::fs::read(&newest).unwrap();
+
+        let engine = attached(editing(&dir, &file));
+        assert_eq!(first_line(&engine), "newer", "{case}");
+        let shown = match case {
+            "recover" => {
+                let older = swap_ending_in(&dir, "swp").display().to_string();
+                command(&engine, &format!("recover! {}", older.replace('%', "\\%")));
+                "older"
+            }
+            "changed" => {
+                std::fs::write(&file, "another program\n").unwrap();
+                command(
+                    &engine,
+                    "autocmd FileChangedShell * let v:fcs_choice = 'reload'",
+                );
+                command(&engine, "checktime");
+                "another program"
+            }
+            _ => {
+                command(&engine, "set shortmess+=A");
+                command(&engine, "noautocmd edit!");
+                "disk"
+            }
+        };
+        assert_eq!(first_line(&engine), shown, "{case}");
+        command(&engine, "call append(0, 'typed')");
+        command(&engine, "write!");
+        quit(engine);
+        assert!(
+            std::fs::read(&newest).unwrap() == before,
+            "{case}: the copy nothing was saved from is gone"
+        );
+    }
+}
+
+/// A bare `autocmd!` in the person's config leaves the recovery in place.
+#[test]
+fn a_config_that_clears_every_autocommand_keeps_the_recovery() {
+    let dir = scratch("cleared-autocommands");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "older");
+    crash_with_unsaved_edit(&dir, &file, "newer");
+    let engine = attached(editing_with(&dir, &file, "vim.cmd('autocmd!')"));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "newer");
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(swap_endings(&dir), ["swo"]);
+}
+
+/// A handler that writes nowhere and announces a write is no save.
+#[test]
+fn an_announced_write_that_wrote_nothing_deletes_nothing() {
+    let dir = scratch("announced-write");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "unsaved");
+    let engine = attached(editing(&dir, &file));
+    command(
+        &engine,
+        "autocmd BufWriteCmd <buffer> setlocal nomodified \
+         | doautocmd <nomodeline> BufWritePost",
+    );
+    command(&engine, "write");
+    assert_eq!(swap_endings(&dir), ["swo", "swp"]);
+    command(&engine, "autocmd! BufWriteCmd");
+    command(&engine, "write");
+    assert_eq!(swap_endings(&dir), ["swp"]);
+    quit(engine);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "unsaved\n");
+    assert_eq!(swap_files(&dir), Vec::<PathBuf>::new());
+}
+
+/// Another editor crashed under the same swap file name since the recovery,
+/// so the file there holds text nobody has read.
+#[test]
+fn a_copy_written_again_since_the_recovery_is_kept() {
+    let dir = scratch("written-again");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "unsaved");
+    let copy = swap_ending_in(&dir, "swp");
+    let engine = attached(editing(&dir, &file));
+    assert_eq!(first_line(&engine), "unsaved");
+    std::fs::write(&copy, std::fs::read(&copy).unwrap()).unwrap();
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(swap_files(&dir).len(), 1);
+}
+
+/// nvim raises `E297` once for a swap file it cannot write, so the person is
+/// told by whoever took that turn. The error is a stand-in for a full disk.
+#[test]
+fn a_recovered_text_with_no_room_for_its_swap_file_is_reported_once() {
+    let dir = scratch("no-room");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "unsaved");
+    let full = "local cmd = vim.cmd \
+         vim.cmd = setmetatable({}, { __index = cmd, \
+         __call = function(_, line, ...) \
+         if line == 'silent preserve' and not told then told = true \
+         error('Vim(preserve):E297: Write error in swap file', 0) end \
+         return cmd(line, ...) end })";
+    let engine = attached(editing_with(&dir, &file, full));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "unsaved");
+    let said = text(&engine, "execute('messages')");
+    assert_eq!(said.matches("E297: Write error").count(), 1, "{said}");
+}
+
+/// Another machine's editor left the first swap file name with nothing
+/// unsaved, after the work was saved there. An older copy does not come back
+/// over the file.
+#[test]
+fn a_save_on_another_host_outlives_an_older_copy_of_this_one() {
+    let dir = scratch("saved-elsewhere");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "older");
+    let older = swap_ending_in(&dir, "swp");
+    let first = older.clone();
+    std::fs::rename(&older, older.with_extension("swo")).unwrap();
+    let engine = attached(editing(&dir, &file));
+    command(&engine, "call setline(1, 'saved work')");
+    command(&engine, "write");
+    crash(engine);
+    from_host(&first, "elsewhere");
+
+    let engine = attached(editing(&dir, &file));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "saved work");
+    assert_eq!(number(&engine, "&modified"), 0);
+    assert!(told_of_copies(&engine, false));
+    quit(engine);
+}
+
+/// Text recovered from a damaged copy has nvim's marks in it. A second crash
+/// leaves a whole copy of that text, and its recovery says so again.
+#[test]
+fn a_damaged_recovery_is_named_again_after_a_second_crash() {
+    for mid_session in [false, true] {
+        let dir = scratch(&format!("damaged-twice-{mid_session}"));
+        let file = many_lines(&dir);
+        let engine = attached(editing(&dir, &file));
+        type_lines(&engine, "first");
+        crash(engine);
+        let swap = swap_ending_in(&dir, "swp");
+        let whole = std::fs::read(&swap).unwrap();
+        std::fs::write(&swap, &whole[..whole.len() / 2]).unwrap();
+        let engine = attached(editing(&dir, &file));
+        assert!(swap_failure(&engine).contains("E312"));
+        assert_ne!(number(&engine, "search('^???', 'nw')"), 0);
+        crash(engine);
+
+        let (engine, said) = if mid_session {
+            let engine = attached(session(&dir));
+            // nvim hands the error of a read to whoever asked for it
+            let answer = engine.handle.request_timeout(
+                "nvim_command",
+                vec![format!("edit {}", file.display()).into()],
+                common::rpc_deadline(),
+            );
+            (engine, format!("{answer:?}"))
+        } else {
+            let engine = attached(editing(&dir, &file));
+            let said = swap_failure(&engine);
+            (engine, said)
+        };
+        assert_not_parked(&engine);
+        assert!(said.contains("E312"), "{mid_session}: {said}");
+        command(&engine, "write!");
+        quit(engine);
+        let kept = swap_files(&dir);
+        assert_eq!(kept.len(), 1, "{mid_session}: {kept:?}");
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), whole[..whole.len() / 2]);
+    }
+}
+
+/// A file opened through a link its swap file does not name. The text comes
+/// back, a plain `:write` saves it, and the copy goes with the save.
+#[cfg(unix)]
+#[test]
+fn a_file_opened_through_a_link_is_recovered_and_saved() {
+    for crashes in [1, 2] {
+        let dir = scratch(&format!("through-a-link-{crashes}"));
+        let (file, link) = (dir.join("doc.txt"), dir.join("link.txt"));
+        std::fs::write(&file, "disk\n").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for turn in 1..=crashes {
+            crash_with_unsaved_edit(&dir, &file, &format!("unsaved {turn}"));
+        }
+        let engine = attached(editing(&dir, &link));
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), format!("unsaved {crashes}"));
+        command(&engine, "write");
+        quit(engine);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("unsaved {crashes}\n")
+        );
+        assert!(link.is_symlink());
+        assert_eq!(swap_files(&dir).len(), crashes - 1);
+    }
+}
+
+/// nvim expands a `~` only at the start of a word, so a short Windows name
+/// is recovered as any other is. A file whose own name has the shape of a
+/// short one is lost by any `:write` of nvim's on Windows, so this name has
+/// another shape.
+#[test]
+fn a_tilde_inside_a_name_is_recovered_with_two_copies() {
+    let dir = scratch("inner-tilde");
+    let file = dir.join("x~y.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "older");
+    crash_with_unsaved_edit(&dir, &file, "newer");
+    let engine = attached(editing(&dir, &file));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "newer");
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(swap_endings(&dir), ["swo"]);
+}
+
+/// The file was never on disk, so its name is all there is to compare.
+#[test]
+fn a_new_file_never_written_is_recovered_with_two_copies() {
+    let dir = scratch("never-written");
+    let file = dir.join("doc.txt");
+    crash_with_unsaved_edit(&dir, &file, "older");
+    crash_with_unsaved_edit(&dir, &file, "newer");
+    let engine = attached(editing(&dir, &file));
+    assert_not_parked(&engine);
+    assert_eq!(first_line(&engine), "newer");
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), "newer");
+    assert_eq!(swap_endings(&dir), ["swo"]);
+}
+
+/// Two crashes with nothing typed after the recovery between them. No line
+/// of the second recovery comes from the disk, for files of one block and of
+/// many.
+#[test]
+fn a_crash_straight_after_a_recovery_mixes_in_no_line_of_the_disk() {
+    for lines in [160_u64, 500, 3000] {
+        let dir = scratch(&format!("crash-at-once-{lines}"));
+        let file = dir.join("doc.txt");
+        std::fs::write(&file, "disk 0\n".repeat(lines as usize)).unwrap();
+        let engine = attached(editing(&dir, &file));
+        command(
+            &engine,
+            &format!(
+                "call setline(1, map(range({lines}), \
+                 '\"first \" .. v:val .. repeat(\"x\", 40)'))"
+            ),
+        );
+        command(&engine, "preserve");
+        crash(engine);
+        let engine = attached(editing(&dir, &file));
+        assert_eq!(lines_of(&engine, "first"), (lines, lines));
+        crash(engine);
+        assert_eq!(swap_endings(&dir), ["swo", "swp"]);
+        let engine = attached(editing(&dir, &file));
+        assert_eq!(lines_of(&engine, "first"), (lines, lines));
+        assert_eq!(number(&engine, "&modified"), 1);
+        quit(engine);
+    }
+}
+
+/// Two files of one name share a swap folder that keeps no paths. Each opens
+/// as itself, and a save of one leaves the other's copy as it is.
+#[test]
+fn files_of_one_name_in_a_shared_swap_folder_stay_apart() {
+    let dir = scratch("shared-folder");
+    let shared = |file: &Path| {
+        session(&dir)
+            .with_arg("--cmd")
+            .with_arg(format!(
+                "lua vim.o.directory = [[{}]]",
+                swap_dir(&dir).display()
+            ))
+            .with_arg(file)
+    };
+    let files = ["a", "b"].map(|name| {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+        let file = dir.join(name).join("i.js");
+        std::fs::write(&file, format!("disk {name}\n")).unwrap();
+        file
+    });
+    for (file, text) in files.iter().zip(["unsaved a", "unsaved b"]) {
+        let engine = attached(shared(file));
+        write_unsaved_edit(&engine, text);
+        crash(engine);
+    }
+    let [a, b] = &files;
+    let of_a = swap_ending_in(&dir, "swp");
+    let before = std::fs::read(&of_a).unwrap();
+
+    let engine = attached(shared(b));
+    assert_not_parked(&engine);
+    assert_ne!(first_line(&engine), "unsaved a");
+    assert_eq!(text(&engine, "expand('%:p')"), format!("'{}'", b.display()));
+    write_unsaved_edit(&engine, "saved b");
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(std::fs::read(&of_a).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(a).unwrap(), "disk a\n");
+    assert_eq!(std::fs::read_to_string(b).unwrap(), "saved b\n");
+
+    let engine = attached(shared(a));
+    assert_eq!(first_line(&engine), "unsaved a");
+    quit(engine);
+}
+
+/// An older copy that cannot be renamed stays as it is, and the name taken
+/// for it is given back.
+#[test]
+fn an_older_copy_that_cannot_be_renamed_leaves_no_empty_file() {
+    let dir = scratch("rename-refused");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "older");
+    crash_with_unsaved_edit(&dir, &file, "newer");
+    let refuse = "vim.uv.fs_rename = function() return nil, 'EPERM' end";
+    let engine = attached(editing_with(&dir, &file, refuse));
+    command(&engine, "write");
+    quit(engine);
+    assert_eq!(swap_endings(&dir), ["swp"]);
+}
+
+/// The editor dies between the save and the delete, with an older copy whose
+/// text the save wrote. The next open says there is a copy left, and the ones
+/// after it say nothing.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_outlived_its_save_is_named_once() {
+    let dir = scratch("named-once");
+    let file = dir.join("doc.txt");
+    std::fs::write(&file, "disk\n").unwrap();
+    crash_with_unsaved_edit(&dir, &file, "unsaved");
+    let kill = "vim.uv.fs_unlink = function() \
+         vim.uv.kill(vim.uv.os_getpid(), 'sigkill') end";
+    let engine = attached(editing_with(&dir, &file, kill));
+    let pid = engine.pid();
+    let _ =
+        engine
+            .handle
+            .request_timeout("nvim_command", vec!["write".into()], common::rpc_deadline());
+    wait_until_not_running(pid);
+    drop(engine);
+    wait_until_gone(pid);
+
+    for told in [true, false] {
+        let engine = attached(editing(&dir, &file));
+        assert_not_parked(&engine);
+        assert_eq!(first_line(&engine), "unsaved");
+        assert_eq!(number(&engine, "&modified"), 0);
+        assert_eq!(told_of_copies(&engine, false), told);
+        quit(engine);
+    }
+    let engine = attached(editing(&dir, &file));
+    write_unsaved_edit(&engine, "typed since");
+    crash(engine);
+    let engine = attached(editing(&dir, &file));
+    assert_eq!(first_line(&engine), "typed since");
+}
