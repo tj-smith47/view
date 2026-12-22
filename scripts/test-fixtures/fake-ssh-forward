@@ -32,6 +32,7 @@ forwards a slow link fails.
 """
 
 import os
+import select
 import socket
 import sys
 import threading
@@ -94,14 +95,25 @@ TOWARD_FAR = ((socket.SHUT_WR,), (socket.SHUT_RD,))
 
 
 def send(dst, chunk, held):
-    """Sends all of `chunk`, and calls `held` ahead of waiting for room."""
-    try:
-        sent = dst.send(chunk, socket.MSG_DONTWAIT)
-    except BlockingIOError:
-        sent = 0
-    if sent < len(chunk):
-        held()
-        dst.sendall(chunk[sent:])
+    """Sends all of `chunk`, and calls `held` ahead of each wait for room."""
+    # the sockets do not block: macOS ignores MSG_DONTWAIT on a send to a
+    # full unix socket and waits inside the call
+    left = memoryview(chunk)
+    while left:
+        try:
+            left = left[dst.send(left):]
+        except BlockingIOError:
+            held()
+            select.select([], [dst], [])
+
+
+def receive(src):
+    """The next bytes `src` has, empty at its end."""
+    while True:
+        try:
+            return src.recv(65536)
+        except BlockingIOError:
+            select.select([src], [], [])
 
 
 def pump(src, dst, ends, refused=lambda: None, held=lambda: None):
@@ -112,7 +124,7 @@ def pump(src, dst, ends, refused=lambda: None, held=lambda: None):
     failed = False
     try:
         while True:
-            chunk = src.recv(65536)
+            chunk = receive(src)
             if not chunk:
                 break
             failed = True
@@ -153,6 +165,8 @@ def relay(client, far):
         client.close()
         upstream.close()
         return
+    client.setblocking(False)
+    upstream.setblocking(False)
     threading.Thread(
         target=pump,
         args=(client, upstream, TOWARD_FAR, note_refused),
