@@ -7,8 +7,9 @@
 #
 # VIEW_UNBINDABLE_ADDRESS changes what happens to the address instead:
 # `swept` keeps it and removes its directory first, the way another sweep
-# can between the directory being made and the editor binding in it, and
-# `kept` hands it on unchanged.
+# can between the directory being made and the editor binding in it,
+# `emptied` keeps it and removes its directory only if that is empty, the way
+# a cleaner of empty folders does, and `kept` hands it on unchanged.
 #
 # With VIEW_UNBINDABLE_LOG set, each start appends `listen` or `default` to
 # that file. With VIEW_UNBINDABLE_NOISE set, a start given --listen first
@@ -25,6 +26,7 @@ for a do
   if [ -n "$next" ]; then
     case "${VIEW_UNBINDABLE_ADDRESS:-}" in
       (swept) rm -rf "$(dirname "$a")" ;;
+      (emptied) rmdir "$(dirname "$a")" 2>/dev/null || true ;;
       (kept) ;;
       (*) a=/dev/null/view-unbindable.sock ;;
     esac

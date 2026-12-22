@@ -23,6 +23,12 @@ const LISTEN_VAR: &str = "NVIM_LISTEN_ADDRESS";
 /// The socket's file name inside its directory.
 const SOCKET_NAME: &str = "nvim.sock";
 
+/// The file made in a socket directory with the directory itself. The editor
+/// binds a moment later, and a cleaner that removes empty directories would
+/// take the directory from under it in between.
+#[cfg(unix)]
+const KEEP_NAME: &str = "keep";
+
 /// The bytes a socket path may hold, its terminating NUL included: macOS's
 /// `sun_path` is 104 bytes, the shortest of the unixes view runs on.
 #[cfg(unix)]
@@ -32,10 +38,12 @@ pub(crate) const SOCKET_PATH_MAX: usize = 104;
 /// program and arguments as its positional parameters.
 ///
 /// It picks the same directory [`SocketDir::create`] picks on this host, named
-/// for the shell's own pid, which `exec` hands on to the editor. It removes
-/// every directory there whose pid is gone and whose socket is missing or
-/// refuses a connection, the rule [`SocketDir::create`]'s sweep keeps here: an
-/// editor in another pid namespace has a pid the far side's shell cannot see.
+/// for the shell's own pid, which `exec` hands on to the editor, and it makes
+/// the same `keep` file there, since its sweep runs before the editor binds.
+/// It removes every directory there whose pid is gone and whose socket is
+/// missing or refuses a connection, the rule [`SocketDir::create`]'s sweep
+/// keeps here: an editor in another pid namespace has a pid the far side's
+/// shell cannot see.
 /// The editor's own program, run headless, asks the socket, since a far side
 /// has no other socket client to count on, and anything but a refusal or a
 /// missing file keeps the directory. Those checks get one second in all: a
@@ -73,7 +81,7 @@ if [ ${#s} -lt 104 ] && (umask 077 && mkdir -p \"${b%/view}\") 2>/dev/null \
 && case $(ls -ld \"${b%/view}\") in (d????-??-*) ;; (*) false;; esac \
 && (umask 077 && mkdir -p \"$b\") 2>/dev/null && [ -O \"$b\" ] \
 && case $(ls -ld \"$b\") in (d????-??-*) ;; (*) false;; esac \
-&& (umask 077 && mkdir -p \"$b/$$\") 2>/dev/null; then \
+&& (umask 077 && mkdir -p \"$b/$$\" && : >\"$b/$$/keep\") 2>/dev/null; then \
 t=$b/$$/late; d=; \
 for e in \"$b\"/*; do p=${e##*/}; [ \"$p\" != sessions ] || continue; \
 kill -0 \"${p%%.*}\" 2>/dev/null || { [ -S \"$e/nvim.sock\" ] && { \
@@ -232,16 +240,25 @@ impl SocketDir {
         // anything is made or removed under it
         let mut parents = std::fs::DirBuilder::new();
         parents.recursive(true).mode(0o700);
-        for parent in [&root, &views] {
-            parents.create(parent).ok()?;
-            if !private(parent) {
-                return None;
+        let make = || {
+            for parent in [&root, &views] {
+                parents.create(parent).ok()?;
+                if !private(parent) {
+                    return None;
+                }
             }
-        }
-        // a directory of this name was left by an earlier process that held
-        // this pid, since this process never names one twice
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+            // a directory of this name was left by an earlier process that
+            // held this pid, since this process never names one twice
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+            let keep = std::fs::File::create_new(dir.join(KEEP_NAME));
+            if keep.is_err() {
+                let _ = std::fs::remove_dir(&dir);
+            }
+            keep.ok()
+        };
+        // a cleaner can still pass between the directory and its file
+        make().or_else(make)?;
         let made = Self {
             dir,
             defaults: (!nested).then(|| root.clone()),
@@ -663,6 +680,39 @@ mod tests {
             sessions.exists(),
             "the far side's sweep removed the sessions"
         );
+    }
+
+    #[test]
+    fn a_far_editors_socket_directory_holds_a_file_and_a_dead_one_holding_it_is_swept() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = view_test_support::ScratchDir::for_sockets("far-keep").unwrap();
+        let runtime = scratch.path().join("rt");
+        let views = runtime.join("view");
+        let dead = views.join(view_test_support::unholdable_pid().to_string());
+        std::fs::create_dir_all(&dead).unwrap();
+        for dir in [&runtime, &views] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(dead.join(KEEP_NAME), b"").unwrap();
+        let listing = scratch.path().join("listing");
+        let status = std::process::Command::new("sh")
+            .args(["-c", REMOTE_LISTEN_SCRIPT, "sh"])
+            .arg(EngineConfig::default().nvim_bin)
+            .args(["--clean", "--headless", "-c"])
+            .arg("call writefile(readdir(fnamemodify(v:servername, ':h')), $LISTING)")
+            .args(["-c", "qa!"])
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .env("LISTING", &listing)
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the far side's editor failed: {status}");
+        assert_eq!(
+            std::fs::read_to_string(&listing).unwrap(),
+            format!("{KEEP_NAME}\n{SOCKET_NAME}\n"),
+            "a cleaner of empty directories takes the far socket directory"
+        );
+        assert!(!dead.exists(), "a dead far editor's directory survived");
     }
 
     /// A far runtime root that is a link, or that others can write to,
@@ -1092,6 +1142,10 @@ mod tests {
         );
         assert!(made.socket().as_os_str().len() < SOCKET_PATH_MAX);
         let dir = made.dir.clone();
+        assert!(
+            std::fs::remove_dir(&dir).is_err(),
+            "a cleaner of empty directories takes the socket directory"
+        );
         drop(made);
         assert!(!dir.exists(), "a dropped socket directory survived");
     }

@@ -1397,6 +1397,33 @@ mod tests {
         }
     }
 
+    /// The editor of this test runs the cleaner's `rmdir` on its own socket
+    /// folder before it listens there.
+    #[test]
+    fn a_cleaner_of_empty_folders_leaves_a_starting_editor_its_socket_folder() {
+        let scratch = view_test_support::ScratchDir::new("reattach-folder-gone").unwrap();
+        let log = scratch.path().join("starts");
+        let nvim = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/nvim-unbindable");
+        let cfg = EngineConfig::isolated()
+            .with_nvim_bin(&nvim)
+            .with_env("VIEW_UNBINDABLE_NVIM", "nvim")
+            .with_env("VIEW_UNBINDABLE_ADDRESS", "emptied")
+            .with_env("VIEW_UNBINDABLE_LOG", &log);
+        let engine = Engine::spawn(cfg).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap_or_default(),
+            "listen\n",
+            "the editor started once, on the address it was handed"
+        );
+        let sock = socket_of(&engine);
+        assert!(
+            sock.starts_with(view_engine::env::isolated_socket_root()),
+            "the editor listens at {}",
+            sock.display()
+        );
+    }
+
     #[test]
     fn paint_continues_while_reattaching() {
         let mut f = Fixture::spawned();
