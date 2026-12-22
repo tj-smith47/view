@@ -395,6 +395,46 @@ if vim.v.vim_did_enter == 1 then
 end"
 );
 
+/// Marks the far editor view started with `g:view_far_engine`, then points
+/// the standard streams that share its standard error at `/dev/null`.
+///
+/// nvim refuses a `:restart` over unsaved text after it has announced it, and
+/// the address it announces is then this editor's own. The mark is what tells
+/// a stop meant for a restarted server that it reached the editor holding the
+/// session's text. It is set ahead of everything that can fail, and a server
+/// a `:restart` starts does not carry it.
+///
+/// nvim puts its standard error on descriptors 0 and 1 too once `--embed`
+/// has taken them for RPC, and the server a `:restart` starts inherits all
+/// three. sshd ends a connection's output only once no process holds its
+/// standard error, so an editor that left through `:restart`, `:detach` or
+/// `:connect` would never read as gone. A descriptor that is not the standard
+/// error is left alone, since it may carry the RPC stream. Nothing is changed
+/// where `/dev/null` cannot be opened.
+pub const RELEASE_STDERR_CHUNK: &str = "\
+vim.g.view_far_engine = 1
+local uv = vim.uv or vim.loop
+local null = uv.fs_open('/dev/null', 'r+', 0)
+if not null then return end
+-- dup2 leaves the descriptor open across an exec, where a libuv open closes
+-- it, and a program `os.execute` starts needs all three
+local has_ffi, ffi = pcall(require, 'ffi')
+has_ffi = has_ffi and pcall(ffi.cdef, 'int dup2(int, int);')
+local err = uv.fs_fstat(2)
+for fd = 0, 2 do
+  local at = uv.fs_fstat(fd)
+  if err and at and at.dev == err.dev and at.ino == err.ino then
+    if has_ffi then
+      ffi.C.dup2(null, fd)
+    else
+      -- an open takes the lowest free descriptor, which is the one closed
+      uv.fs_close(fd)
+      uv.fs_open('/dev/null', 'r+', 0)
+    end
+  end
+end
+if null > 2 then uv.fs_close(null) end";
+
 /// What a session's server reports about itself: a table of its `pid`, its
 /// global working directory `cwd`, the names of the modified buffers `:qa`
 /// refuses to quit over in `unsaved` (relative to that directory,
@@ -432,6 +472,21 @@ impl EngineHandle {
                 Value::from(ORPHAN_FUSE_CHUNK),
                 Value::Array(vec![Value::from(ORPHAN_FUSE_MS)]),
             ],
+        )
+    }
+
+    /// Runs `RELEASE_STDERR_CHUNK`, so the connection of a far editor ends
+    /// when the editor leaves it, and the editor is known as the one this
+    /// connection started. Nothing the editor writes to its standard
+    /// error is read after this.
+    ///
+    /// # Errors
+    ///
+    /// `EngineError::Closed` once the connection's writer has exited.
+    pub(crate) fn release_stderr(&self) -> Result<(), EngineError> {
+        self.notify(
+            "nvim_exec_lua",
+            vec![Value::from(RELEASE_STDERR_CHUNK), Value::Array(vec![])],
         )
     }
 
@@ -583,6 +638,47 @@ mod tests {
         let chunk = concat!("local channel = 9\n", view_send_lua!());
         let body = "vim.g.view_channels = { 3, 9 }\nsend_own('view_bridge', 'x', 1)";
         assert_eq!(with_open(chunk, "3", body), "|9 x 1,3 x 1,9 x 1");
+    }
+
+    /// Whether descriptor 2 is `/dev/null` after the release chunk ran
+    /// behind `setup`, whether `os.execute` still starts a program that
+    /// writes there, and the mark.
+    #[cfg(unix)]
+    fn released(setup: &str) -> String {
+        run_lua(&format!(
+            "local null = vim.uv.fs_stat('/dev/null').ino\n\
+             local open, stat = vim.uv.fs_open, vim.uv.fs_fstat\n\
+             {setup}\n\
+             assert(loadstring([[{RELEASE_STDERR_CHUNK}]]))()\n\
+             io.write(tostring(stat(2).ino == null), ' ',\n\
+               os.execute('echo x >&2'), ' ', vim.g.view_far_engine)"
+        ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_released_editor_still_starts_programs_that_write_to_standard_error() {
+        assert_eq!(released(""), "true 0 1");
+        assert_eq!(released("vim.loop, vim.uv = vim.uv, nil"), "true 0 1");
+    }
+
+    /// An editor built without LuaJIT has no `ffi`, and its standard error is
+    /// released with an open, which a program it starts does not inherit.
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_without_ffi_is_released_with_an_open() {
+        let seen = released(
+            "package.loaded.ffi = nil\n\
+             package.preload.ffi = function() error('no ffi') end",
+        );
+        assert!(seen.starts_with("true ") && seen.ends_with(" 1"), "{seen}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_that_cannot_open_the_null_device_keeps_its_descriptors() {
+        let refused = "vim.uv.fs_open = function() return nil, 'ENOENT' end";
+        assert_eq!(released(refused), "false 0 1");
     }
 
     /// Every group a chunk names by its channel is one the channel's leave

@@ -177,6 +177,25 @@ fn a_remote_spawn_handshakes_and_serves_requests_like_a_local_one() {
     );
 }
 
+/// The far editor's standard streams are let go of once it answers, and the
+/// programs it starts still find all three open.
+#[test]
+fn a_program_the_far_editor_starts_can_write_to_its_standard_error() {
+    let engine = Engine::spawn(remote_clean()).expect("a remote spawn must handshake");
+    for (call, answer) in [
+        ("os.execute('echo x >&2')", "0"),
+        (
+            "io.popen('{ cat <&0; echo out; echo x >&2; } && echo ok'):read('*a')",
+            "out\nok\n",
+        ),
+        ("vim.fn.system('echo x >&2')", "x\n"),
+    ] {
+        let seen = engine.handle.eval_str(&format!("luaeval(\"{call}\")"));
+        assert_eq!(seen.unwrap(), answer, "{call}");
+    }
+    assert_eq!(engine.handle.eval_str("g:view_far_engine").unwrap(), "1");
+}
+
 /// The argument vector looking right proves nothing on its own: this asks
 /// the process that actually started what its own environment holds, on the
 /// far side of a real join-and-re-parse.

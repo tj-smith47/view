@@ -584,6 +584,22 @@ pub const CONNECT_UNAVAILABLE_NOTICE: &str =
 pub const RESTARTED_SERVER_LEFT_NOTICE: &str =
     "The restarted editor could not be stopped, and it may still be running.";
 
+/// The notice a typed `:detach` raises in a session on another host that is
+/// not detachable, once the engine has been restarted.
+pub const FAR_DETACH_NOTICE: &str = "This session is not detachable, so it restarted the editor. \
+     Start it with view --detachable.";
+
+/// The notice a typed `:connect` or `:connect!` raises in a session on
+/// another host that is not detachable, once the engine has been restarted.
+pub const FAR_CONNECT_RESTARTED_NOTICE: &str =
+    "The command :connect reaches a socket on this host, and this session runs on another, \
+     so it restarted the editor.";
+
+/// The notice raised once the engine has been restarted where view could
+/// not stop the far server a `:detach` or a `:connect` left.
+pub const LEFT_SERVER_RUNNING_NOTICE: &str =
+    "The editor this session left could not be stopped, and it may still be running.";
+
 /// The notice a `:connect` raises about the engine it left: still running
 /// and stopped when view exits, or gone, with the names of the files whose
 /// unsaved text went with it (`unsaved`, read before the switch).

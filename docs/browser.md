@@ -239,12 +239,14 @@ another view's browser holds the profile closes with a notice.
 
 ## Restart, connect and detach
 
-The page stays through `:restart`, through `:connect`, and through a
-`:detach` in a session that is not detachable, where view stays attached.
-The browser keeps running through each, on the same page. Labels standing
-at that moment are put away. In a window of its own, its window opens
-again in the editor view shows after. [Tile kinds](tiled-ui.md#tile-kinds)
-lists what every other tile does at the same moments.
+The page stays through `:restart`, through `:connect`, and through a `:detach`
+in a session that is not detachable, where view stays attached. In a
+`--remote` session that is not detachable, `:detach` and `:connect` restart
+the editor, and the page stays. The browser keeps running through each, on the
+same page. Labels standing at that moment are put away. In a window of its
+own, its window opens again in the editor view shows after. [Tile
+kinds](tiled-ui.md#tile-kinds) lists what every other tile does at the same
+moments.
 
 ## Placement
 

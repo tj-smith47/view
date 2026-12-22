@@ -185,8 +185,9 @@ fn forward_fixture() -> PathBuf {
 
 /// What the far end sent before it closed reaches the client whole, though
 /// the client wrote to it after it closed, as view writes while a far
-/// `:detach` sends `error_exit` and closes. The far end fills every buffer
-/// on the way, so the forward still holds some of it when the write fails.
+/// `:detach` sends `error_exit` and closes. The far end sends until the
+/// client's buffer is full, so the forward still holds some of it when the
+/// write fails.
 #[test]
 fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
     use std::io::{ErrorKind, Read, Write};
@@ -195,11 +196,12 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
     let dir = ScratchDir::for_sockets("forward-tail").unwrap();
     let (far_path, near_path) = (dir.join("far.sock"), dir.join("near.sock"));
     let listener = UnixListener::bind(&far_path).unwrap();
-    let refused_mark = dir.join("refused");
+    let (held_mark, refused_mark) = (dir.join("held"), dir.join("refused"));
     let spec = format!("{}:{}", near_path.display(), far_path.display());
     let forward = Reaped(
         Command::new(forward_fixture())
             .args(["-N", "-L", &spec, "devbox"])
+            .env("FAKE_SSH_FORWARD_HELD", &held_mark)
             .env("FAKE_SSH_FORWARD_REFUSED", &refused_mark)
             .spawn()
             .unwrap(),
@@ -226,28 +228,32 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
     );
     let (mut far, _) = far.unwrap();
     far.set_nonblocking(true).unwrap();
-    // full once ten writes in a row are refused, which leaves the forward
-    // blocked on the client with bytes in hand
-    let (mut sent, mut refused) = (0, 0);
+    // the client reads nothing yet, so a forward that met a full buffer once
+    // stays blocked with bytes in hand
+    let mut sent = 0;
     let deadline = std::time::Instant::now() + host_deadline(BUDGET);
-    while refused < 10 {
+    while !held_mark.exists() {
         assert!(
             std::time::Instant::now() < deadline,
             "the forward kept taking bytes the client never read"
         );
         match far.write(&[b'x'; 65536]) {
-            Ok(written) => (sent, refused) = (sent + written, 0),
+            Ok(written) => sent += written,
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                refused += 1;
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(err) => panic!("the far end could not write: {err}"),
         }
     }
     drop(far);
-    near.write_all(b"k").unwrap();
+    // a child another test is starting holds a copy of `far` until it execs,
+    // and a write the forward makes before then succeeds, so one key is not
+    // enough; a key fails here once the forward has shut that direction
     assert!(
-        eventually(|| refused_mark.exists()),
+        eventually(|| {
+            let _ = near.write(b"k");
+            refused_mark.exists()
+        }),
         "the forward never met a failed write toward the far end"
     );
     // macOS takes writes to a unix socket whose peer shut its read side

@@ -27,10 +27,8 @@
 //! functions, so every test that raises a message grades it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
-
 use view_core::voice;
-use view_test_support::rust_source::{blank_non_code, closing, without_test_modules};
+use view_test_support::rust_source::{self, blank_non_code, closing, without_test_modules};
 
 /// The crates whose output view never prints: test and benchmark tooling a
 /// contributor runs, as (crate, grounds).
@@ -803,66 +801,13 @@ fn line_of(source: &str, offset: usize) -> usize {
     source[..offset].matches('\n').count() + 1
 }
 
-/// The production region of every `crates/*/src/**/*.rs` file of a crate
-/// view ships, as (path under `crates/`, its text with inline test modules
-/// blanked), leaving out whole-file test modules.
+/// The production region of every source of a crate view ships.
 fn production_sources() -> Vec<(String, String)> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("this crate sits inside the workspace's crates directory")
-        .to_owned();
-    let mut found = Vec::new();
-    for member in std::fs::read_dir(&crates).expect("crates is readable") {
-        let member = member.expect("a crates entry").path();
-        let name = member
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if NOT_VIEW.iter().any(|(krate, _)| *krate == name) {
-            continue;
-        }
-        let mut stack = vec![member.join("src")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-                if path.is_dir() {
-                    if path.file_name().is_some_and(|n| n != "tests") {
-                        stack.push(path);
-                    }
-                } else if is_production_source(&path) {
-                    let text = std::fs::read_to_string(&path).expect("a source is readable");
-                    let text = text
-                        .lines()
-                        .map(|line| {
-                            if line.trim_start().starts_with("#[cfg(all(test,") {
-                                "#[cfg(test)]"
-                            } else {
-                                line
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    found.push((relative(&crates, &path), without_test_modules(&text)));
-                }
-            }
-        }
-    }
-    found.sort();
+    let mut found = rust_source::production_sources().expect("the crates are readable");
+    found.retain(|(name, _)| {
+        !NOT_VIEW
+            .iter()
+            .any(|(krate, _)| name.split('/').next() == Some(krate))
+    });
     found
-}
-
-fn is_production_source(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "rs")
-        && path
-            .file_stem()
-            .is_some_and(|stem| stem != "tests" && !stem.to_string_lossy().ends_with("_tests"))
-}
-
-fn relative(crates: &Path, path: &Path) -> String {
-    path.strip_prefix(crates)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }

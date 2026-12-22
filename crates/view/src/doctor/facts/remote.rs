@@ -102,7 +102,7 @@ pub(crate) enum FarAnswer {
 pub(crate) fn remote(cli: &crate::Cli, resolved: &ResolvedConfig, ask: bool) -> RemoteFacts {
     let spec = cli.remote.as_deref().map(|value| {
         let target = crate::remote_target::split_remote_target(value);
-        crate::remote_target::remote_spec(cli, &resolved.engine, &target)
+        crate::remote_target::remote_spec(cli, &resolved.engine, &target, cfg!(windows))
     });
     let client = spec
         .as_ref()

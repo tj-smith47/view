@@ -8,6 +8,8 @@
 //! the blanked text names the same place in the original. The other
 //! functions read the blanked text and so never meet a literal.
 
+use std::path::Path;
+
 /// `source` with every comment and every literal's contents replaced by
 /// spaces, keeping each newline and each literal's delimiters.
 ///
@@ -286,6 +288,67 @@ pub fn without_test_modules(source: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_default()
+}
+
+/// The production region of every `crates/*/src/**/*.rs` file, as (path
+/// under `crates/`, its text with inline test modules blanked), leaving out
+/// whole-file test modules. A test module gated on a platform as well is
+/// blanked like any other.
+///
+/// # Errors
+///
+/// A directory or a source that cannot be read.
+pub fn production_sources() -> std::io::Result<Vec<(String, String)>> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut dirs = Vec::new();
+    for member in std::fs::read_dir(&crates)? {
+        let src = member?.path().join("src");
+        if src.is_dir() {
+            dirs.push(src);
+        }
+    }
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    dirs.push(path);
+                }
+            } else if is_production_source(&path) {
+                let text = test_gates_as_cfg_test(&std::fs::read_to_string(&path)?);
+                let name = path.strip_prefix(&crates).unwrap_or(&path);
+                found.push((
+                    name.to_string_lossy().replace('\\', "/"),
+                    without_test_modules(&text),
+                ));
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `text` with every `#[cfg(all(test, ...))]` line written as
+/// `#[cfg(test)]`, the one gate [`without_test_modules`] reads.
+fn test_gates_as_cfg_test(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.trim_start().starts_with("#[cfg(all(test,") {
+                "#[cfg(test)]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn is_production_source(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "rs")
+        && path
+            .file_stem()
+            .is_some_and(|stem| stem != "tests" && !stem.to_string_lossy().ends_with("_tests"))
 }
 
 /// The offset just past the inline module body that the attributes ending

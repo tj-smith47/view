@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""`fake-ssh` over a connection that can be lost while the editor runs on.
+
+Killing this client leaves the far side as an sshd that has not noticed the
+loss keeps it: the editor runs, its standard input is held open and its output
+is read. The process that holds them ends when the editor does. Every other
+command is handed to `fake-ssh` unchanged.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+
+
+def relay(src: int, dst: int) -> None:
+    while chunk := os.read(src, 65536):
+        while chunk:
+            chunk = chunk[os.write(dst, chunk) :]
+
+
+inner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake-ssh")
+if "--embed" not in " ".join(sys.argv):
+    os.execv(inner, [inner, *sys.argv[1:]])
+
+far = subprocess.Popen(
+    [inner, *sys.argv[1:]],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    start_new_session=True,
+)
+to_far, from_far = far.stdin.fileno(), far.stdout.fileno()
+client_ended, client_runs = os.pipe()
+if os.fork() == 0:
+    os.setsid()
+    os.close(client_runs)
+    nowhere = os.open(os.devnull, os.O_RDWR)
+    for fd in range(3):
+        os.dup2(nowhere, fd)
+    os.read(client_ended, 1)
+    while os.read(from_far, 65536):
+        pass
+    os._exit(0)
+os.close(client_ended)
+
+
+threading.Thread(target=relay, args=(0, to_far), daemon=True).start()
+relay(from_far, 1)
+os._exit(far.wait())

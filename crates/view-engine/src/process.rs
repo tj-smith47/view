@@ -1072,14 +1072,17 @@ pub struct Engine {
     /// all of `Engine` would forbid.
     pub heartbeat: HeartbeatWatch,
     command_line: Vec<OsString>,
-    /// Whether the child is an ssh client rather than a local editor (see
-    /// [`is_remote`](Self::is_remote)).
-    remote: bool,
+    /// The far host an ssh client reaches the editor on (see
+    /// [`remote`](Self::remote)).
+    remote: Option<RemoteSpec>,
     /// The directory a local editor's server socket lives in, removed once
     /// the editor is reaped and again when this engine drops.
     socket: Option<socket::SocketDir>,
     /// Where the editor answers (see [`addr`](Self::addr)).
     addr: Option<Arc<EngineAddr>>,
+    /// Where a far editor listens on its own host (see
+    /// [`far_listen`](Self::far_listen)).
+    far_listen: Option<String>,
     /// Whether the socket directory outlives the editor's reap (see
     /// [`hold_socket`](Self::hold_socket)).
     socket_held: bool,
@@ -1360,24 +1363,27 @@ impl Engine {
                     });
                 }
             };
+        let failed = |guard: &mut ChildGuard, err: EngineError| {
+            let err = unanswered(guard, err);
+            refused(guard, err)
+        };
         // nvim answers the handshake before it binds, so a refused address
         // shows up as the next request failing. The swap-off sends one only
         // for `-n`, so this one is made whatever the arguments are.
         let servername = vec![Value::from("servername")];
         let servername = handle
             .request_timeout("nvim_get_vvar", servername, cfg.handshake_timeout)
-            .map_err(|err| {
-                let err = unanswered(&guard, err);
-                refused(&mut guard, err)
-            })?;
+            .map_err(|err| failed(&mut guard, err))?;
         crate::swap_off::follow_no_swap(&handle, &cfg.extra_args, cfg.handshake_timeout)
             .map_err(SpawnAttempt::Fatal)?;
-        // a remote editor's address is on the far host, and a Windows one's
-        // is a named pipe
-        let addr = servername
-            .as_str()
-            .filter(|_| !remote && cfg!(unix))
-            .map(|name| Arc::new(EngineAddr::Socket(PathBuf::from(name))));
+        // after the last request whose failure is explained by what the far
+        // side wrote there
+        if remote {
+            handle
+                .release_stderr()
+                .map_err(|err| failed(&mut guard, err))?;
+        }
+        let (addr, far_listen) = remote::listening(&servername, remote);
         // handshake succeeded: disarm the guard and hand the child to the
         // long-lived Engine, which now owns reaping it via its own Drop
         // unreachable else: nothing clears guard.0 before this point
@@ -1401,9 +1407,10 @@ impl Engine {
             pump,
             heartbeat,
             command_line,
-            remote,
+            remote: cfg.remote.clone(),
             socket,
             addr,
+            far_listen,
             socket_held: false,
         })
     }
@@ -1446,19 +1453,6 @@ impl Engine {
         // shutdown takes
         drop(self);
         Self::spawn(cfg)
-    }
-
-    /// Whether this engine's child is the ssh client of a remote spawn
-    /// rather than a local editor, as resolved from the config it was
-    /// spawned with.
-    ///
-    /// Read off the spawn rather than re-derived from the command line: a
-    /// second derivation is free to drift from the config that actually
-    /// routed the spawn, and the question decides how a death is recovered
-    /// from.
-    #[must_use]
-    pub fn is_remote(&self) -> bool {
-        self.remote
     }
 
     /// Attaches the runtime loop's bounded `Msg` channel and returns the
@@ -3594,17 +3588,23 @@ mod config_tests {
 
     /// `Command::env` on the remote branch would configure the local client,
     /// not the editor: at best inert, at worst a redirection of the client's
-    /// own key and configuration lookup.
+    /// own key and configuration lookup. The one entry there is the removal
+    /// every ssh client view starts carries.
     #[test]
     fn a_remote_spawn_leaves_the_local_ssh_clients_own_environment_alone() {
         let cfg = EngineConfig::default()
             .with_env("HOME", "/planted")
             .with_remote(RemoteSpec::new("host"));
-        assert!(
-            spawned_env(&cfg).is_empty(),
+        let client: Vec<_> = RemoteSpec::new("host")
+            .client_command()
+            .get_envs()
+            .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect();
+        assert_eq!(
+            spawned_env(&cfg),
+            client,
             "the plan was applied to the ssh client's own environment, which \
-             is not the process it describes; env {:?}",
-            spawned_env(&cfg)
+             is not the process it describes"
         );
         assert!(
             remote_line(&cfg).contains("'HOME=/planted'"),

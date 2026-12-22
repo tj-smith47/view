@@ -7,7 +7,7 @@ use crate::handle::EngineError;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -26,6 +26,12 @@ pub(super) mod far_startup;
 pub(crate) mod forward;
 #[cfg(unix)]
 pub(crate) mod session;
+
+/// The variable an OpenSSH server on Windows leaves in a session it starts
+/// without a terminal, naming the kind of each standard handle it gave its
+/// own child. An ssh client that inherits it takes the pipes view gives it
+/// for that kind, and forwards nothing through them.
+const POSIX_FD_STATE_VAR: &str = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE";
 
 /// A remote target an engine spawn is routed to over the system `ssh`
 /// client, resolved from the CLI's remote flags into the arguments the
@@ -149,6 +155,37 @@ impl RemoteSpec {
         self
     }
 
+    /// The ssh client this spec names, with no arguments yet. Every ssh
+    /// client view starts is built here.
+    ///
+    /// The client gets this process's environment less one variable, which
+    /// an OpenSSH server on Windows sets and which makes a client under it
+    /// hang on a piped standard input or output. No other system sets it,
+    /// so removing it there changes nothing.
+    #[must_use]
+    pub fn client_command(&self) -> Command {
+        let mut command = Command::new(&self.ssh_bin);
+        command.env_remove(POSIX_FD_STATE_VAR);
+        command
+    }
+
+    /// The ssh client that sends `line`, already quoted for the far shell,
+    /// to the host this spec names over a connection made the way a
+    /// session's is, with nothing on its standard input. The caller sets
+    /// where its output goes.
+    #[must_use]
+    pub fn one_shot_command(&self, line: &OsStr) -> Command {
+        let mut command = self.client_command();
+        command
+            // the Windows client never sees the end of a null input, so a
+            // far command that reads its input would wait on it
+            .arg("-n")
+            .args(self.connection_args())
+            .arg(line)
+            .stdin(Stdio::null());
+        command
+    }
+
     /// The arguments the client receives ahead of the remote command: view's
     /// own two connection options, the port when one was resolved, every
     /// entry from [`extra_ssh_opts`](Self::extra_ssh_opts), and finally the
@@ -221,6 +258,54 @@ impl RemoteSpec {
             .chain(args.iter().copied())
             .collect()
     }
+}
+
+impl super::Engine {
+    /// Whether this engine's child is the ssh client of a remote spawn
+    /// rather than a local editor, as resolved from the config it was
+    /// spawned with.
+    ///
+    /// Read off the spawn rather than re-derived from the command line: a
+    /// second derivation is free to drift from the config that actually
+    /// routed the spawn, and the question decides how a death is recovered
+    /// from.
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// The far host this engine was spawned on, or `None` for a local editor
+    /// and for an engine attached to.
+    #[must_use]
+    pub fn remote(&self) -> Option<&RemoteSpec> {
+        self.remote.as_ref()
+    }
+
+    /// The address the far editor listens on, on the host
+    /// [`remote`](Self::remote) names. `None` for a local editor, for one
+    /// attached to, and where the far editor listens nowhere.
+    #[must_use]
+    pub fn far_listen(&self) -> Option<&str> {
+        self.far_listen.as_deref()
+    }
+}
+
+/// Where the editor that answered `servername` listens: the address of a
+/// local one, and the name a `remote` one gives on its own host.
+pub(super) fn listening(
+    servername: &rmpv::Value,
+    remote: bool,
+) -> (Option<Arc<super::EngineAddr>>, Option<String>) {
+    let name = servername.as_str();
+    if remote {
+        let far = name.filter(|name| !name.is_empty());
+        return (None, far.map(str::to_owned));
+    }
+    // a Windows editor's address is a named pipe
+    let addr = name
+        .filter(|_| cfg!(unix))
+        .map(|name| Arc::new(super::EngineAddr::Socket(PathBuf::from(name))));
+    (addr, None)
 }
 
 /// Builds the single string `ssh` hands to the remote shell for re-parsing.
@@ -309,7 +394,11 @@ pub(super) fn remote_command_line(
     for arg in &cfg.extra_args {
         tokens.push(token_bytes(arg)?);
     }
-    joined_line(&tokens)
+    // sh and fish wait for the last command of a line, and a shell waiting
+    // for an editor that runs on after a `:detach` holds the connection open
+    let mut line = OsString::from("exec ");
+    line.push(joined_line(&tokens)?);
+    Ok(line)
 }
 
 /// `env`, the removals and the assignments `cfg`'s plan makes, and the `--`
@@ -581,14 +670,14 @@ pub(super) fn refuse_incoherent_remote(cfg: &EngineConfig) -> Result<(), EngineE
 ///
 /// # Errors
 ///
-/// [`remote_command_line`]'s. On Windows, an `InvalidInput` saying remote
-/// sessions cannot yet be started from there (see `refusal_on_windows`).
+/// [`remote_command_line`]'s. On Windows, an `InvalidInput` where the
+/// startup chunk would ride the command line (see `refusal_on_windows`).
 pub(super) fn remote_command(
     remote: &RemoteSpec,
     cfg: &EngineConfig,
     place: bool,
 ) -> Result<Command, EngineError> {
-    let mut command = Command::new(&remote.ssh_bin);
+    let mut command = remote.client_command();
     command.args(remote.connection_args());
     // the destination ends the client's own arguments; the single command
     // string the far side's shell re-parses follows it
@@ -607,17 +696,12 @@ pub(super) fn remote_command(
 /// Windows, or `None` where it carries no startup chunk or sends the chunk
 /// over standard input.
 ///
-/// On the command line the startup chunk is longer than Windows takes.
-/// Over standard input the command line fits, and the chunk reaches the
-/// client through a pipe, which the Windows ssh client was seen forwarding
-/// nothing of.
+/// The startup chunk alone is longer than the command line Windows takes.
 #[cfg(any(windows, test))]
 pub(super) fn refusal_on_windows(remote: &RemoteSpec, cfg: &EngineConfig) -> Option<&'static str> {
     (far_startup::carries(cfg) && !remote.startup_over_stdin).then_some(
-        "remote sessions cannot yet be started from Windows: view's ssh \
-         command line fits, but the Windows ssh client was seen forwarding \
-         nothing it read from a pipe, so a session from Windows is not yet \
-         confirmed to start",
+        "the startup chunk does not fit on a Windows command line: send it \
+         over standard input with RemoteSpec::with_startup_over_stdin(true)",
     )
 }
 
@@ -700,7 +784,7 @@ mod tests {
             quoted("sh"),
             quoted(&body.len().to_string())
         );
-        assert!(read.starts_with(&format!("'env' '--' {reader} 'sh' '-c' ")));
+        assert!(read.starts_with(&format!("exec 'env' '--' {reader} 'sh' '-c' ")));
         assert!(read.ends_with(&format!(" {}", quoted(&far_loader(500, 200, None)))));
     }
 
@@ -722,7 +806,64 @@ mod tests {
             text.push(b'\n');
         }
         let hash = view_core::hash::fnv1a(&text);
-        assert_eq!((text.len(), hash), (86_324, 0x00fa_030c_ffe6_b98d));
+        assert_eq!((text.len(), hash), (86_334, 0x9af3_e2ee_1510_5767));
+    }
+
+    /// The client is the program the spec names, and its environment differs
+    /// from this process's in the one variable removed.
+    #[test]
+    fn a_client_is_started_without_the_handle_variable_of_an_ssh_server() {
+        let spec = super::RemoteSpec::new("host").with_ssh_bin("/opt/pinned/ssh");
+        let command = spec.client_command();
+        assert_eq!(command.get_program(), "/opt/pinned/ssh");
+        assert_eq!(command.get_args().count(), 0);
+        let removed = OsStr::new("c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE");
+        assert_eq!(command.get_envs().collect::<Vec<_>>(), [(removed, None)]);
+    }
+
+    /// The connection's own arguments follow `-n` and end with the
+    /// destination, and the line crosses as one argument.
+    #[test]
+    fn a_one_shot_client_sends_one_line_after_the_connection_arguments() {
+        let spec = super::RemoteSpec::new("host")
+            .with_port(2222)
+            .with_ssh_opt("ProxyJump=bastion");
+        let command = spec.one_shot_command(OsStr::new("'env' '--' 'nvim'"));
+        assert_eq!(command.get_program(), "ssh");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-n",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-p",
+                "2222",
+                "-o",
+                "ProxyJump=bastion",
+                "host",
+                "'env' '--' 'nvim'"
+            ]
+        );
+        assert_eq!(
+            command.get_envs().collect::<Vec<_>>(),
+            spec.client_command().get_envs().collect::<Vec<_>>()
+        );
+    }
+
+    /// `Command` keeps its standard input to itself, so the far command here
+    /// names what it was given.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_one_shot_client_is_given_a_null_input() {
+        let client = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures/fake-ssh");
+        let out = super::RemoteSpec::new("host")
+            .with_ssh_bin(client)
+            .one_shot_command(OsStr::new("readlink /proc/self/fd/0"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/dev/null\n");
     }
 
     /// A remote launch from Windows that carries a startup chunk is refused
@@ -742,10 +883,9 @@ mod tests {
             refusal_on_windows(&inline, &cfg(&inline)).expect("a launch from Windows let through");
         assert_eq!(
             refusal,
-            "remote sessions cannot yet be started from Windows: view's \
-             ssh command line fits, but the Windows ssh client was seen \
-             forwarding nothing it read from a pipe, so a session from \
-             Windows is not yet confirmed to start"
+            "the startup chunk does not fit on a Windows command line: \
+             send it over standard input with \
+             RemoteSpec::with_startup_over_stdin(true)"
         );
         let over_stdin = RemoteSpec::new("host").with_startup_over_stdin(true);
         assert_eq!(refusal_on_windows(&over_stdin, &cfg(&over_stdin)), None);

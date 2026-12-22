@@ -12,7 +12,7 @@ things:
 - without it, it runs the remote command the way `fake-ssh` does: every
   argument after the destination joined with spaces and handed to `sh -c`.
 
-Six variables stand in for the far host and what a test reads of it.
+Seven variables stand in for the far host and what a test reads of it.
 `FAKE_SSH_FAR_RUNTIME` and `FAKE_SSH_FAR_STATE` are the far user's
 `XDG_RUNTIME_DIR` and `XDG_STATE_HOME`, set for the remote command, so the
 two hosts of a test keep their sockets and sessions apart. The remote
@@ -23,7 +23,9 @@ connection does. `FAKE_SSH_BANNER` is a line the far login shell prints on
 stdout ahead of the remote command, as a chatty `.bashrc` does.
 `FAKE_SSH_FORWARD_REFUSED` names a file a forward appends a line to once a
 write toward a far end that closed has failed and the forward has shut that
-direction down, so a test can wait for it. `FAKE_SSH_FORWARD_REFUSALS` names
+direction down, so a test can wait for it. `FAKE_SSH_FORWARD_HELD` names a
+file a forward appends a line to once a client's buffer is full and the
+forward has bytes of the far end's in hand. `FAKE_SSH_FORWARD_REFUSALS` names
 a file holding a count: while it is above zero, a forward takes one off and
 exits as a client that could not reach the host does, so a test sets how many
 forwards a slow link fails.
@@ -91,10 +93,22 @@ WHOLE = (BOTH_SIDES, BOTH_SIDES)
 TOWARD_FAR = ((socket.SHUT_WR,), (socket.SHUT_RD,))
 
 
-def pump(src, dst, ends, refused=None):
+def send(dst, chunk, held):
+    """Sends all of `chunk`, and calls `held` ahead of waiting for room."""
+    try:
+        sent = dst.send(chunk, socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        sent = 0
+    if sent < len(chunk):
+        held()
+        dst.sendall(chunk[sent:])
+
+
+def pump(src, dst, ends, refused=lambda: None, held=lambda: None):
     """Copies `src` to `dst` until `src` ends or a write fails, then shuts
     `dst` and `src` down as `ends` says and, for a failed write, calls
-    `refused`."""
+    `refused`. Calls `held` each time `dst` has no room for what is in
+    hand."""
     failed = False
     try:
         while True:
@@ -102,7 +116,7 @@ def pump(src, dst, ends, refused=None):
             if not chunk:
                 break
             failed = True
-            dst.sendall(chunk)
+            send(dst, chunk, held)
             failed = False
     except OSError:
         pass
@@ -112,15 +126,23 @@ def pump(src, dst, ends, refused=None):
                 end.shutdown(side)
             except OSError:
                 pass
-    if failed and refused:
+    if failed:
         refused()
 
 
-def note_refused():
-    path = os.environ.get("FAKE_SSH_FORWARD_REFUSED")
+def note(variable, word):
+    path = os.environ.get(variable)
     if path:
         with open(path, "a", encoding="ascii") as out:
-            out.write("refused\n")
+            out.write(f"{word}\n")
+
+
+def note_refused():
+    note("FAKE_SSH_FORWARD_REFUSED", "refused")
+
+
+def note_held():
+    note("FAKE_SSH_FORWARD_HELD", "held")
 
 
 def relay(client, far):
@@ -136,7 +158,7 @@ def relay(client, far):
         args=(client, upstream, TOWARD_FAR, note_refused),
         daemon=True,
     ).start()
-    pump(upstream, client, WHOLE)
+    pump(upstream, client, WHOLE, held=note_held)
 
 
 def refused_by_the_link():

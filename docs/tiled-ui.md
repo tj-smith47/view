@@ -428,7 +428,9 @@ A picture, a song or a video opens from the command line, the file tree or
 the picker. `:detach` in the table is the one in a session that is not
 detachable, where view stays attached, and a `:connect` that is refused or
 goes unanswered counts as one. `:connect` covers a guest going back to its
-session's editor as well.
+session's editor as well. In a `--remote` session that is not detachable,
+`:connect` and `:detach` restart the editor, and each tile does what its
+`:restart` column says.
 
 - A tile in a window of its own that stays opens its window again in the
   editor view shows after.

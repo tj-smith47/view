@@ -14,7 +14,7 @@
 //! in [`NOT_A_GIT_COMMAND`] with its grounds.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::Path;
+use view_test_support::rust_source::production_sources;
 
 /// The flag every git command view runs carries.
 const FLAG: &str = "--no-optional-locks";
@@ -58,7 +58,7 @@ const NOT_A_GIT_COMMAND: &[(&str, &str, &str)] = &[
 fn every_git_command_view_runs_takes_no_optional_locks() {
     let mut unflagged = Vec::new();
     let mut used = vec![0_usize; NOT_A_GIT_COMMAND.len()];
-    let sources = production_sources();
+    let sources = production_sources().expect("the crates are readable");
     assert!(
         sources.len() > 100,
         "the walk found only {} sources, so it is not looking where the \
@@ -246,66 +246,4 @@ fn leading_literal(text: &str) -> Option<(&str, &str)> {
     let body = &text[1..];
     let end = body.find(quote)?;
     Some((&body[..end], &body[end + 1..]))
-}
-
-/// Every `crates/*/src/**/*.rs` file as (path under `crates/`, its text
-/// with inline test modules blanked), leaving out whole-file test modules.
-fn production_sources() -> Vec<(String, String)> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("this crate sits inside the workspace's crates directory")
-        .to_owned();
-    let mut found = Vec::new();
-    for member in std::fs::read_dir(&crates).expect("crates is readable") {
-        let mut stack = vec![member.expect("a crates entry").path().join("src")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-                if path.is_dir() {
-                    if path.file_name().is_some_and(|n| n != "tests") {
-                        stack.push(path);
-                    }
-                } else if is_production_source(&path) {
-                    let text = std::fs::read_to_string(&path).expect("a source is readable");
-                    found.push((
-                        relative(&crates, &path),
-                        view_test_support::rust_source::without_test_modules(
-                            &test_gates_as_cfg_test(&text),
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// `text` with every `#[cfg(all(test, ...))]` line written as `#[cfg(test)]`,
-/// so a test module gated on a platform as well is blanked like any other.
-fn test_gates_as_cfg_test(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            if line.trim_start().starts_with("#[cfg(all(test,") {
-                "#[cfg(test)]"
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn is_production_source(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext == "rs")
-        && path.file_stem().is_some_and(|stem| stem != "tests")
-}
-
-fn relative(crates: &Path, path: &Path) -> String {
-    path.strip_prefix(crates)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }

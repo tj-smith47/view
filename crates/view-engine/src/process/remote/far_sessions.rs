@@ -11,7 +11,7 @@ use crate::sessions::{Listed, SessionInfo, Status, StopError};
 use rmpv::Value;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// The far side of a list or a stop, run as `NVIM --clean --headless --cmd
@@ -285,13 +285,8 @@ pub(crate) fn run_far(
     within: Duration,
 ) -> Result<Vec<u8>, String> {
     let host = &remote.target;
-    let mut command = Command::new(&remote.ssh_bin);
-    command
-        .args(remote.connection_args())
-        .arg(line)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = remote.one_shot_command(&line);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = view_proc::spawn_tied_to_this_process(command)
         .map_err(|err| format!("{}: {err}", remote.ssh_bin.display()))?;
     let out = read_off(child.stdout.take());

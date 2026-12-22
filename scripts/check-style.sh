@@ -604,8 +604,10 @@ crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs 1 a wrapper whose one l
 # written down once, by whoever added the spawn, rather than rediscovered by
 # whoever finds the stray.
 #
-# Keyed per file on the two constructors (`Command::new`,
-# `CommandBuilder::new`) and on the calls that start something
+# Keyed per file on the constructors (`Command::new`,
+# `CommandBuilder::new`, and `RemoteSpec::client_command` and
+# `RemoteSpec::one_shot_command` for an ssh client) and on the calls that
+# start something
 # (`.spawn(`, `.spawn_command(`), over production lines only (the god-file
 # scanner's own classifier, which drops `#[cfg(test)]` regions) and with
 # comment lines dropped: a count moves when a spawn is added and does not
@@ -626,7 +628,7 @@ crates/view-bench/src/scenarios/echo_speculated_rtt.rs 3 an interpreter probe th
 crates/view-bench/src/scenarios/reattach.rs 1 the view --kill that ends a bench session, tied and waited on, bounded by its own probe wait
 crates/view-bench/src/session.rs 1 a pty session leader, ended by the kernel when the master closes
 crates/view-engine/src/process.rs 3 the engine, tied through spawn_engine_child and started again by the ETXTBSY retry
-crates/view-engine/src/process/remote.rs 1 the remote leg ssh client, handed to spawn_engine_child, which ties it
+crates/view-engine/src/process/remote.rs 3 the one constructor every ssh client is built by and the one-shot command built on it, neither of which starts anything, and the remote leg ssh client, handed to spawn_engine_child, which ties it
 crates/view-engine/src/process/remote/forward.rs 1 the ssh forward a remote session is attached through, tied to view and killed and reaped when the engine attached through it drops
 crates/view-engine/src/process/remote/far_sessions.rs 1 the one ssh command that launches, lists or stops a remote session, tied to view and killed and reaped once its bound runs out
 crates/view-engine/src/sessions.rs 1 the probe threads a session list runs inside a thread scope, which are joined before the list returns and start no child
@@ -650,7 +652,7 @@ crates/view/src/clipboard/tmux.rs 1 the tmux display-message that decides where 
 crates/view/src/doctor/facts/tmux.rs 1 a tmux display-message, list-clients and show-messages in one call, run through view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 crates/view/src/media.rs 1 the media player, tied, in its own job on windows from before it runs, and waited on to its exit while it holds the terminal
 crates/view/src/reattach.rs 1 the remote quit sent to the server a restart started on windows, tied, bounded by the engine shutdown timeout and killed on it
-crates/view/src/remote_guard.rs 1 the one ssh command a diagnosis or view doctor --remote sends another machine, run through view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
+crates/view/src/remote_guard.rs 1 the one ssh command a diagnosis, view doctor --remote or the stop of a far restarted editor sends another machine, run through view_proc::output_within_capped, tied and in its own process group or job, bounded by its own deadline and ended whole on it
 '
 # The god-file scanner's own answer to "which lines are production code",
 # read once: the walk costs a second and a half over a tree this size and
@@ -696,7 +698,7 @@ check_tied_spawns() {
   fi
   expected=$(printf '%s\n' "$TIED_SPAWN_SITES" | awk 'NF { print $1, $2 }' | LC_ALL=C sort)
   actual=$(printf '%s\n' "$PROD_LINES_CACHE" \
-    | grep -E '([^A-Za-z0-9_]Command(Builder)?::new|\.spawn\(|\.spawn_command\()' \
+    | grep -E '([^A-Za-z0-9_]Command(Builder)?::new|\.(client|one_shot)_command\(|\.spawn\(|\.spawn_command\()' \
     | sed 's/:.*//' | LC_ALL=C sort | uniq -c | awk '{ print $2, $1 }' | LC_ALL=C sort) || actual=""
   if [ "$expected" = "$actual" ]; then
     return 0

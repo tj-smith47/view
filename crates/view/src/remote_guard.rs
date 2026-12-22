@@ -24,7 +24,7 @@ use anyhow::Result;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use view_engine::handle::{byte_count, EngineError};
@@ -415,10 +415,8 @@ fn probe_connection(remote: &RemoteSpec) -> Reachability {
 /// an exiting editor. That case reports nothing: a connection that has
 /// neither succeeded nor failed is not evidence about the one that did fail.
 ///
-/// The client's stderr is captured into a file and read after it exits,
-/// never through a pipe: see [`Capture`] for the client that does not finish
-/// against one. A file has no buffer for a chatty client to fill and block
-/// on.
+/// The client's stderr is captured into a file ([`Capture`]) and read after
+/// it exits.
 ///
 /// A host with no writable scratch directory still gets a classification:
 /// the connection runs with its stderr discarded, so the exit status is
@@ -493,12 +491,8 @@ fn run_capturing(
         Some(Ok(sink)) => Stdio::from(sink),
         Some(Err(_)) | None => Stdio::null(),
     };
-    let mut command = Command::new(&remote.ssh_bin);
-    command
-        .args(remote.connection_args())
-        .arg(far)
-        .stdin(Stdio::null())
-        .stderr(sink);
+    let mut command = remote.one_shot_command(far);
+    command.stderr(sink);
     match view_proc::output_within_capped(command, limit, stdout_cap) {
         Ok(Some(out)) => match out.status.code() {
             Some(code) => FarRun::Exited {
@@ -520,17 +514,8 @@ fn run_capturing(
 /// stderr, removed when the capture is dropped -- including the path where
 /// the client is killed at the bound and nothing is ever read.
 ///
-/// A file rather than a pipe because a pipe is not a shape every ssh client
-/// finishes writing to. OpenSSH for Windows (9.5p2, the client shipped in
-/// `%SystemRoot%\System32\OpenSSH`) does not exit while its stderr is a
-/// pipe: measured against a host that rejects it, the same connection ends
-/// in a fraction of a second with a file-backed stderr and was still
-/// running tens of seconds later with a pipe-backed one, with pipes on
-/// stdin and stdout making no difference
-/// either way. Through a pipe that client outlives every bound this module
-/// would be willing to wait, so the refusal it did diagnose is never read
-/// and the user gets the generic message instead. A file costs one
-/// directory per diagnosis and behaves the same on every platform.
+/// A file needs no thread to read it while the client runs, so a client
+/// that writes more than a pipe holds still reaches its exit.
 ///
 /// The directory is created, never opened: a name that already exists is an
 /// error here rather than a file this process would write a client's output

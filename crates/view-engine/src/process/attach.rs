@@ -692,9 +692,10 @@ impl Engine {
             pump,
             heartbeat,
             command_line: Vec::new(),
-            remote: false,
+            remote: None,
             socket: None,
             addr: Some(Arc::new(target.addr.clone())),
+            far_listen: None,
             socket_held: false,
         })
     }

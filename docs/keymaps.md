@@ -251,9 +251,10 @@ would, in the player or full screen. A URL you name yourself still plays.
 open as text, since the file is on the other machine.
 
 The player plays on through `:restart`, through `:connect`, and through a
-`:detach` in a session that is not detachable, where view stays attached.
-In a window of its own, its window opens again in the editor view shows
-after.
+`:detach` in a session that is not detachable, where view stays attached. In a
+`--remote` session that is not detachable, `:detach` and `:connect` restart
+the editor, and the player stays. In a window of its own, its window opens
+again in the editor view shows after.
 
 ## The browser
 

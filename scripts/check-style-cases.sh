@@ -515,12 +515,13 @@ crates/view-tui/tests/terminfo_dirs_follow_the_engine.rs=1 written-programs" \
 # ---------------------------------------------------------------------------
 # the tied-spawn pin: a long-lived child goes out through view-proc's spawn,
 # and every other spawn says in a row of its own how it cannot outlive its
-# parent. Its blind spot is the same as the walk above's -- a spelling the
-# pattern stops matching reads exactly like a tree with no new spawns -- so
-# each population below is planted in all three spellings the tree uses --
-# `Command::new`, portable-pty's `CommandBuilder::new`, and the `.spawn(`
-# that starts one -- with a doc comment quoting the same call to prove the
-# classifier drops it.
+# parent. Its blind spot is the same as the walk above's: a spelling the
+# pattern stops matching reads exactly like a tree with no new spawns. Each
+# population below is planted in four spellings the tree uses:
+# `Command::new`, portable-pty's `CommandBuilder::new`, the `.spawn(` that
+# starts one, and the `.client_command(` an ssh client is built by. A doc
+# comment quoting the same call proves the classifier drops it. The fifth
+# spelling, `.one_shot_command(`, has a case of its own.
 #
 # The population is read off the checker rather than restated here: an empty
 # root makes it print its own pinned listing beside the finding, which is
@@ -534,10 +535,11 @@ plant_spawns() {
   printf '/// A doc comment naming Command::new and .spawn(), neither a spawn.\n' >> "$CASE/$1"
   i=0
   while [ "$i" -lt "$2" ]; do
-    case $((i % 3)) in
+    case $((i % 4)) in
       (0) printf 'let mut cmd = Command::new(program);\n' >> "$CASE/$1" ;;
       (1) printf 'let mut cmd = CommandBuilder::new(program);\n' >> "$CASE/$1" ;;
-      (*) printf 'let worker = builder.spawn(move || run());\n' >> "$CASE/$1" ;;
+      (2) printf 'let worker = builder.spawn(move || run());\n' >> "$CASE/$1" ;;
+      (*) printf 'let mut cmd = remote.client_command();\n' >> "$CASE/$1" ;;
     esac
     i=$((i + 1))
   done
@@ -605,7 +607,7 @@ expect_tied() {
 }
 
 new_tied_case
-expect_tied 0 '' 'the pinned population, in all three spellings, with a doc comment quoting the call'
+expect_tied 0 '' 'the pinned population, in four spellings, with a doc comment quoting the call'
 
 new_tied_case
 plant_spawns 'crates/view/src/startup.rs' 1
@@ -622,6 +624,18 @@ printf 'let worker = std::thread::Builder::new().spawn(move || run());\n' \
   > "$CASE/crates/view/src/startup.rs"
 expect_tied 1 'crates/view/src/startup.rs=1 tied-spawns' \
   'a file whose only spawn is the call, with no constructor beside it'
+
+new_tied_case
+printf 'let mut command = remote.client_command();\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_tied 1 'crates/view/src/startup.rs=1 tied-spawns' \
+  'a file whose only spawn is an ssh client from its constructor'
+
+new_tied_case
+printf 'let mut command = remote.one_shot_command(line);\n' \
+  > "$CASE/crates/view/src/startup.rs"
+expect_tied 1 'crates/view/src/startup.rs=1 tied-spawns' \
+  'a file whose only spawn is a one-shot ssh command'
 
 new_tied_case
 rm -f "$CASE/crates/view-oracle/src/hang.rs"

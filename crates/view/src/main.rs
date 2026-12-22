@@ -471,7 +471,7 @@ fn engine_config(cli: &Cli, engine: &ResolvedEngine) -> EngineConfig {
         // binary, so a path applied there would be a setting nothing reads
         Some(target) => {
             cfg = cfg
-                .with_remote(remote_spec(cli, engine, target))
+                .with_remote(remote_spec(cli, engine, target, cfg!(windows)))
                 .with_remote_root(target.path);
         }
         // a release layout answers with its own binary and runtime, so the
@@ -3286,6 +3286,27 @@ mod tests {
             .ok_or_else(|| format!("{argv:?} armed no remote spawn"))
             .expect("a destination must arm a remote spawn")
             .clone()
+    }
+
+    /// A launch from Windows sends the startup chunk over standard input,
+    /// since the chunk does not fit on a Windows command line, and one from
+    /// any other host sends it on the line.
+    #[test]
+    fn a_remote_launch_sends_its_startup_chunk_over_stdin_on_windows_alone() {
+        let cli = Cli::try_parse_from(["view", "--remote", "prod-box:~/app"]).unwrap();
+        let engine = resolved_for(&cli).engine;
+        let target = split_remote_target("prod-box:~/app");
+        for windows in [true, false] {
+            assert_eq!(
+                remote_spec(&cli, &engine, &target, windows),
+                RemoteSpec::new("prod-box").with_startup_over_stdin(windows)
+            );
+        }
+        assert_eq!(
+            spec_of(&["view", "--remote", "prod-box:~/app"]),
+            RemoteSpec::new("prod-box").with_startup_over_stdin(cfg!(windows)),
+            "a launch asks for the platform it runs on"
+        );
     }
 
     // A destination with no path is the whole value, and it opens no file:

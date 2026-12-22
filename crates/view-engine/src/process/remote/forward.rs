@@ -6,7 +6,7 @@ use super::RemoteSpec;
 use crate::handle::EngineError;
 use crate::process::socket::SocketDir;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 /// How often [`Forward::open`] looks for the local socket.
@@ -51,7 +51,7 @@ impl Forward {
         let mut spec = local.clone().into_os_string();
         spec.push(":");
         spec.push(far);
-        let mut command = Command::new(&remote.ssh_bin);
+        let mut command = remote.client_command();
         command
             .args(forward_args(remote, spec))
             .stdin(Stdio::null())

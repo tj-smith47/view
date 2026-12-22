@@ -20,7 +20,8 @@ use view_core::native::submit_hold::replace;
 use view_core::native::supervision::{
     connect_notice, connect_session_notice, connect_unanswered_notice, left_engine_stopped_line,
     reattach_failed_notice, restart_unanswered_notice, CONNECT_UNAVAILABLE_NOTICE,
-    DETACH_UNAVAILABLE_NOTICE, RESTARTED_SERVER_LEFT_NOTICE, RESTART_UNANSWERED_FAMILY,
+    DETACH_UNAVAILABLE_NOTICE, FAR_CONNECT_RESTARTED_NOTICE, FAR_DETACH_NOTICE,
+    LEFT_SERVER_RUNNING_NOTICE, RESTARTED_SERVER_LEFT_NOTICE, RESTART_UNANSWERED_FAMILY,
 };
 use view_engine::process::{
     remote_reconnect_backoff, AttachTarget, EngineAddr, REMOTE_RECONNECT_BACKOFF_BASE,
@@ -29,6 +30,7 @@ use view_engine::process::{
 use view_engine::{Engine, EngineConfig, EngineError, EngineHandle};
 
 use crate::recovery::{forget_engine, install, Bound, LoopChannels, LoopState, Restarted};
+use crate::remote_guard::{FarRun, SSH_CLIENT_FAILURE};
 use crate::runtime::Executor;
 use crate::wake::LoopSender;
 
@@ -67,14 +69,19 @@ pub(crate) struct Reattach {
 }
 
 /// A restart where no engine can be attached, owed once the stop of the
-/// server a `:restart` started has answered, and held until the engine of
-/// generation `left` has been replaced.
+/// server a typed leave left running has answered, and held until the engine
+/// of generation `left` has been replaced.
 struct Restart {
     left: u64,
     /// The notice the restarted engine raises.
     notice: Option<&'static str>,
     /// Whether the stop, running on its thread, stopped the server.
     stop: Option<Receiver<bool>>,
+    /// The notice raised in `notice`'s place when it did not.
+    unstopped: &'static str,
+    /// The restart was read from its event alone, so a server that does not
+    /// answer the stop leaves the crash or the lost connection it was.
+    probe: bool,
 }
 
 /// An engine view spawned that a `:connect` left running.
@@ -178,15 +185,17 @@ impl Reattach {
     /// `engine` after a typed `:detach`, `:restart` or `:connect`, and
     /// returns whether it did. The stop is then this reattach's, and the
     /// loop does not act on it. On Windows, where no engine can be
-    /// attached, the stop asks for a restart instead
-    /// (`restart_unattached`).
+    /// attached, and in a session on another host that is not detachable,
+    /// whose engine is reached over its own ssh client alone, the stop asks
+    /// for a restart instead (`restart_unattached`).
     ///
     /// # Latency
     ///
     /// Returns at once: the connect, the handshake and the readying of the
-    /// engine run on a thread, bounded by the handshake timeout, as does the
-    /// stop of the server a `:restart` started on Windows, bounded by the
-    /// engine's shutdown timeout.
+    /// engine run on a thread, bounded by the handshake timeout. So does the
+    /// stop of the server a leave left running where none is attached,
+    /// bounded by the engine's shutdown timeout, or by the handshake timeout
+    /// where that server runs on a far host.
     pub(crate) fn begin(
         &mut self,
         received: &Result<Msg, mpsc::RecvError>,
@@ -209,8 +218,8 @@ impl Reattach {
         wake: &LoopSender,
         state: &mut LoopState,
     ) -> bool {
-        if windows {
-            return self.restart_unattached(received, engine, state, wake);
+        if windows || engine.is_remote() {
+            return self.restart_unattached(windows, received, engine, state, wake);
         }
         self.begin_with(
             received,
@@ -226,28 +235,37 @@ impl Reattach {
     /// stop `received` carries after a typed `:detach`, `:restart` or
     /// `:connect` and asks the loop to restart the engine, which recovers
     /// the text from swap, and returns whether it took the stop. The server
-    /// a `:restart` started is stopped first, on a thread.
+    /// a `:restart` started is stopped first, on a thread, over ssh where
+    /// the engine is remote, and so is a far server a `:detach` or a
+    /// `:connect` left, which no local kill reaches.
     ///
     /// # Latency
     ///
     /// Returns at once.
     fn restart_unattached(
         &mut self,
+        windows: bool,
         received: &Result<Msg, mpsc::RecvError>,
         engine: &Engine,
         state: &mut LoopState,
         wake: &LoopSender,
     ) -> bool {
         let nvim = engine.command_line().first().cloned().unwrap_or_default();
-        let stop = move |listen: &str, within: Duration| stop_restarted(&nvim, listen, within);
-        self.restart_unattached_with(received, engine, state, wake, stop)
+        let remote = engine.remote().cloned();
+        let stop = move |server: &Server, within: Duration| match (&remote, server) {
+            (Some(remote), Server::Restarted(at)) => stop_far_restarted(remote, at, within),
+            (Some(remote), Server::Left(at)) => end_far_left(remote, at, within),
+            (None, Server::Restarted(at) | Server::Left(at)) => stop_restarted(&nvim, at, within),
+        };
+        self.restart_unattached_with(windows, received, engine, state, wake, stop)
     }
 
     /// [`restart_unattached`](Self::restart_unattached) with `stop` for
-    /// the stop of the server a `:restart` started, handed its address and
-    /// its bound.
+    /// the stop of the server left running, handed that server and its
+    /// bound.
     fn restart_unattached_with<S>(
         &mut self,
+        windows: bool,
         received: &Result<Msg, mpsc::RecvError>,
         engine: &Engine,
         state: &mut LoopState,
@@ -255,28 +273,44 @@ impl Reattach {
         stop: S,
     ) -> bool
     where
-        S: FnOnce(&str, Duration) -> std::io::Result<bool> + Send + 'static,
+        S: FnOnce(&Server, Duration) -> std::io::Result<bool> + Send + 'static,
     {
         let Some(left) = self.takes(received, engine) else {
             return false;
         };
-        let Some(route) = unattached(engine.handle.leave(), engine.is_remote()) else {
+        let mut leave = engine.handle.leave();
+        // a far restart that ran no `VimLeavePre` closes the channel as a
+        // lost connection does, and the server it started tells them apart
+        let probe = engine.is_remote() && leave == EngineLeave::Unannounced;
+        if let (true, Some(restart)) = (probe, engine.handle.unannounced_restart()) {
+            leave = restart;
+        }
+        let Some(route) = unattached(leave, windows, engine.far_listen()) else {
             return false;
         };
-        let stop = route.stop.map(|listen| {
-            let within = engine.shutdown_timeout();
+        let unstopped = match &route.stop {
+            Some(Server::Left(_)) => LEFT_SERVER_RUNNING_NOTICE,
+            _ => RESTARTED_SERVER_LEFT_NOTICE,
+        };
+        let stop = route.stop.map(|server| {
+            let within = if engine.is_remote() {
+                // the stop makes a connection of its own
+                EngineConfig::default().handshake_timeout
+            } else {
+                engine.shutdown_timeout()
+            };
             run_off_loop("engine-restart-stop", wake, move |tx, _| {
-                let stopped = match stop(&listen, within) {
+                let stopped = match stop(&server, within) {
                     Ok(true) => true,
                     Ok(false) => {
                         crate::vlog::log_with("engine", || {
-                            format!("the stop of the server at {listen} outlived {within:?}")
+                            format!("the stop of {server:?} outlived {within:?}")
                         });
                         false
                     }
                     Err(err) => {
                         crate::vlog::log_with("engine", || {
-                            format!("the server at {listen} could not be stopped: {err}")
+                            format!("{server:?} could not be stopped: {err}")
                         });
                         false
                     }
@@ -284,7 +318,7 @@ impl Reattach {
                 let _ = tx.send(stopped);
             })
         });
-        // the restart waits for the stop: the restarted server holds the
+        // the restart waits for the stop: the server left running holds the
         // session's swap files
         if stop.is_some() {
             state.reattaching = true;
@@ -295,6 +329,8 @@ impl Reattach {
             left,
             notice: route.notice,
             stop,
+            unstopped,
+            probe,
         });
         crate::vlog::log("engine", "restarting: no engine can be attached here");
         true
@@ -324,10 +360,23 @@ impl Reattach {
                 Err(TryRecvError::Disconnected) => false,
             };
             restart.stop = None;
-            if !stopped {
-                restart.notice = Some(RESTARTED_SERVER_LEFT_NOTICE);
-            }
             state.reattaching = false;
+            if !stopped && restart.probe {
+                let generation = restart.left;
+                self.restart = None;
+                self.failed = Some(generation);
+                for msg in std::mem::take(&mut self.held).into_iter().rev() {
+                    pending.push_front(msg);
+                }
+                pending.push_front(Msg::EngineStopped {
+                    generation,
+                    reason: None,
+                });
+                return;
+            }
+            if !stopped {
+                restart.notice = Some(restart.unstopped);
+            }
             state.restart_requested = true;
             // this pass has read the wake the stop sent, and the restart
             // starts at the top of the next one
@@ -915,24 +964,40 @@ impl Drop for Reattach {
     }
 }
 
-/// What a typed leave asks of a session on a platform where view cannot
-/// attach to a running engine: the engine is restarted, once the restarted
-/// server listening at `stop` is stopped, and the restarted engine raises
-/// `notice`.
+/// A server a typed leave left running, by the address it listens on.
+#[derive(Debug, PartialEq, Eq)]
+enum Server {
+    /// The one a `:restart` started, which has opened no file yet.
+    Restarted(String),
+    /// The far one a `:detach` or a `:connect` left, which holds the
+    /// session's text.
+    Left(String),
+}
+
+/// What a typed leave asks of a session where view cannot attach to a
+/// running engine: the engine is restarted, once the server at `stop` is
+/// stopped, and the restarted engine raises `notice`.
 #[derive(Debug, PartialEq, Eq)]
 struct Unattached {
-    stop: Option<String>,
+    stop: Option<Server>,
     notice: Option<&'static str>,
 }
 
-/// The restart a typed `leave` takes where no engine can be attached, and
-/// `None` for a leave no typed command made. The restarted server of a
-/// `remote` engine runs on the far host, out of a local stop's reach.
-fn unattached(leave: EngineLeave, remote: bool) -> Option<Unattached> {
+/// The restart a typed `leave` takes where no engine can be attached, on
+/// Windows or in a far session of any other host, and `None` for a leave no
+/// typed command made. `far` is where the engine that left listens on its
+/// far host: a local one is a child the restart ends itself.
+fn unattached(leave: EngineLeave, windows: bool, far: Option<&str>) -> Option<Unattached> {
+    let left = far.map(|at| Server::Left(at.to_owned()));
+    let (detached, connected) = if windows {
+        (DETACH_UNAVAILABLE_NOTICE, CONNECT_UNAVAILABLE_NOTICE)
+    } else {
+        (FAR_DETACH_NOTICE, FAR_CONNECT_RESTARTED_NOTICE)
+    };
     let (stop, notice) = match leave {
-        EngineLeave::Detached => (None, Some(DETACH_UNAVAILABLE_NOTICE)),
-        EngineLeave::Restarting { listen } => ((!remote).then_some(listen), None),
-        EngineLeave::Connecting { .. } => (None, Some(CONNECT_UNAVAILABLE_NOTICE)),
+        EngineLeave::Detached => (left, Some(detached)),
+        EngineLeave::Restarting { listen } => (Some(Server::Restarted(listen)), None),
+        EngineLeave::Connecting { .. } => (left, Some(connected)),
         _ => return None,
     };
     Some(Unattached { stop, notice })
@@ -983,6 +1048,102 @@ fn stop_restarted(nvim: &OsStr, listen: &str, within: Duration) -> std::io::Resu
     child.kill()?;
     view_proc::wait(&mut child)?;
     Ok(false)
+}
+
+/// The quit [`stop_far_restarted`] asks for. It runs from a timer, so the
+/// server answers before it ends and the client exits 0. A client whose
+/// server ends under it exits with the status of one that reached no server.
+///
+/// nvim announces a `:restart` before it refuses it over unsaved text, with
+/// the address of the editor that goes on running, and that event is still
+/// kept when the connection is lost later. So the quit is an error, which the
+/// client exits 2 on, at the editor view started, which carries the mark
+/// `RELEASE_STDERR_CHUNK` sets, and at any editor holding unsaved text.
+const FAR_QUIT: &str = "exists('g:view_far_engine') || !empty(getbufinfo({'bufmodified': 1})) \
+     ? execute('throw \"in use\"') : timer_start(0, {-> execute('qa!')})";
+
+/// Stops the server listening at `listen` on the host `remote` names, with
+/// one `nvim --headless --server ADDR --remote-expr` sent there over ssh,
+/// and returns whether that came back within `within`.
+///
+/// # Errors
+///
+/// A line that could not be built, a client that could not be run, and any
+/// answer but the server's own that it will quit.
+fn stop_far_restarted(
+    remote: &view_engine::RemoteSpec,
+    listen: &str,
+    within: Duration,
+) -> std::io::Result<bool> {
+    match ask_far(remote, listen, FAR_QUIT, within)? {
+        FarRun::Exited { code: 0, .. } => Ok(true),
+        other => unstopped(other),
+    }
+}
+
+/// The end [`end_far_left`] asks for. nvim answers the signal by writing its
+/// swap files and leaving them on disk, where the restarted engine finds the
+/// unsaved text; a `qa!` removes them. An editor that opens a file ahead of
+/// that shows it without the text, so the request lasts until the server
+/// closes its socket under it, which the client exits 2 on. An answer means
+/// the server is still running, whether the signal was not sent or the wait,
+/// kept under the bound of the whole request, ran out.
+const FAR_END: &str = "[luaeval('pcall(function() local uv = vim.uv or vim.loop \
+     uv.kill(uv.os_getpid(), \"sigterm\") end)'), wait(4000, {-> 0})]";
+
+/// The exit statuses a shell gives a program it found but could not run, and
+/// one it did not find.
+const NOT_RUN: [i32; 2] = [126, 127];
+
+/// Ends the server listening at `listen` on the host `remote` names, keeping
+/// its swap files, and returns once it has ended. A server that no longer
+/// answers there has ended, as one a `:connect!` left does.
+///
+/// # Errors
+///
+/// A line that could not be built, a client that could not be run here or an
+/// editor that could not be run there, a connection that failed, and a server
+/// still running at the end of the wait.
+fn end_far_left(
+    remote: &view_engine::RemoteSpec,
+    listen: &str,
+    within: Duration,
+) -> std::io::Result<bool> {
+    match ask_far(remote, listen, FAR_END, within)? {
+        FarRun::Exited { code: 0, .. } => Err(std::io::Error::other("the editor is still running")),
+        FarRun::Exited { code, .. } if code != SSH_CLIENT_FAILURE && !NOT_RUN.contains(&code) => {
+            Ok(true)
+        }
+        other => unstopped(other),
+    }
+}
+
+/// Has the server listening at `listen` on the host `remote` names evaluate
+/// `expr`, over ssh within `within`.
+fn ask_far(
+    remote: &view_engine::RemoteSpec,
+    listen: &str,
+    expr: &str,
+    within: Duration,
+) -> std::io::Result<FarRun> {
+    let line = remote
+        .editor_line(&["--headless", "--server", listen, "--remote-expr", expr])
+        .map_err(std::io::Error::other)?;
+    Ok(crate::remote_guard::run_far(remote, &line, within, 0))
+}
+
+/// What a far run that stopped no server reads as: `false` for one that
+/// outlived its bound, and an error for every other.
+fn unstopped(run: FarRun) -> std::io::Result<bool> {
+    match run {
+        FarRun::Exited { code, detail, .. } => Err(std::io::Error::other(format!(
+            "the ssh client exited {code}: {}",
+            detail.unwrap_or_default()
+        ))),
+        FarRun::Signalled => Err(std::io::Error::other("the ssh client ended on a signal")),
+        FarRun::Silent => Ok(false),
+        FarRun::NotRun(err) => Err(err),
+    }
 }
 
 /// Whether `engine`'s far side has exited.
@@ -1161,32 +1322,24 @@ mod unattached_tests {
     #[test]
     fn each_typed_leave_restarts_where_no_engine_can_be_attached() {
         let pipe = r"\\.\pipe\nvim.1234.0";
-        let restart = || EngineLeave::Restarting {
+        let restart = EngineLeave::Restarting {
             listen: pipe.to_owned(),
         };
+        let unattached = |leave| super::unattached(leave, true, None);
         assert_eq!(
-            unattached(EngineLeave::Detached, false),
+            unattached(EngineLeave::Detached),
             Some(Unattached {
                 stop: None,
                 notice: Some(DETACH_UNAVAILABLE_NOTICE),
             })
         );
         assert_eq!(
-            unattached(restart(), false),
+            unattached(restart),
             Some(Unattached {
-                stop: Some(pipe.to_owned()),
+                stop: Some(Server::Restarted(pipe.to_owned())),
                 notice: None,
             }),
             "a typed restart stops the server it started, then restarts"
-        );
-        // the restarted server of a remote engine runs on the far host,
-        // where a pipe of the same name on this one is somebody else's
-        assert_eq!(
-            unattached(restart(), true),
-            Some(Unattached {
-                stop: None,
-                notice: None,
-            })
         );
         for quit_announced in [false, true] {
             let connect = EngineLeave::Connecting {
@@ -1194,7 +1347,7 @@ mod unattached_tests {
                 quit_announced,
             };
             assert_eq!(
-                unattached(connect, false),
+                unattached(connect),
                 Some(Unattached {
                     stop: None,
                     notice: Some(CONNECT_UNAVAILABLE_NOTICE),
@@ -1202,7 +1355,41 @@ mod unattached_tests {
             );
         }
         for leave in [EngineLeave::Quit, EngineLeave::Unannounced] {
-            assert_eq!(unattached(leave, false), None, "no typed leave");
+            assert_eq!(unattached(leave), None, "no typed leave");
+        }
+    }
+
+    /// A far server a leave left is stopped too, since ending the ssh client
+    /// ends nothing on its host, and off Windows no notice names Windows.
+    #[test]
+    fn a_far_leave_stops_the_server_it_left() {
+        let far = "/run/user/0/view/7/nvim.sock";
+        let connect = EngineLeave::Connecting {
+            addr: "other".to_owned(),
+            quit_announced: false,
+        };
+        for (leave, on_windows, elsewhere) in [
+            (
+                EngineLeave::Detached,
+                DETACH_UNAVAILABLE_NOTICE,
+                FAR_DETACH_NOTICE,
+            ),
+            (
+                connect,
+                CONNECT_UNAVAILABLE_NOTICE,
+                FAR_CONNECT_RESTARTED_NOTICE,
+            ),
+        ] {
+            for (windows, notice) in [(true, on_windows), (false, elsewhere)] {
+                assert_eq!(
+                    unattached(leave.clone(), windows, Some(far)),
+                    Some(Unattached {
+                        stop: Some(Server::Left(far.to_owned())),
+                        notice: Some(notice),
+                    }),
+                    "windows: {windows}"
+                );
+            }
         }
     }
 
@@ -1263,15 +1450,22 @@ mod tests {
         servers: Vec<Stray>,
     }
 
+    /// The socket `engine`'s editor says it listens on, which a remote
+    /// engine's own address leaves out.
+    fn servername(engine: &Engine) -> String {
+        let name = engine
+            .handle
+            .request("nvim_get_vvar", vec!["servername".into()])
+            .unwrap();
+        name.as_str().unwrap().to_owned()
+    }
+
     /// A spawned engine with a UI and the bridge view registers, whose
     /// `VimLeavePre` hook says a quit is a restart's, and a guard on its
     /// socket, made before a restart can start a server there.
-    fn bridged_spawn() -> (Engine, Stray) {
-        let engine = Engine::spawn(EngineConfig::isolated()).unwrap();
-        let Some(EngineAddr::Socket(sock)) = engine.addr().cloned() else {
-            panic!("a spawned engine listens on a socket");
-        };
-        let guard = Stray::holding(sock.to_string_lossy());
+    fn bridged_spawn(cfg: EngineConfig) -> (Engine, Stray) {
+        let engine = Engine::spawn(cfg).unwrap();
+        let guard = Stray::holding(servername(&engine));
         guard.assert_held();
         engine
             .handle
@@ -1286,6 +1480,10 @@ mod tests {
 
     impl Fixture {
         fn spawned() -> Self {
+            Self::spawned_from(EngineConfig::isolated())
+        }
+
+        fn spawned_from(cfg: EngineConfig) -> Self {
             let (msg_tx, msg_rx) = mpsc::sync_channel(256);
             let (clipboard, clipboard_jobs) = mpsc::channel();
             let (osc52, osc52_jobs) = mpsc::channel();
@@ -1310,7 +1508,7 @@ mod tests {
                 ),
                 msg,
             };
-            let (mut engine, server) = bridged_spawn();
+            let (mut engine, server) = bridged_spawn(cfg);
             let (pump, _) = engine.start_pump(channels.msg.clone());
             let route = crate::clipboard::ReplyRoute::new(engine.handle.clone());
             let ai_route = crate::ai_context_worker::OpsRoute::new(engine.handle.clone());
@@ -1338,6 +1536,11 @@ mod tests {
         /// Types `command` on the engine and returns the stop it posts.
         fn stop_after(&mut self, command: &str) -> Result<Msg, mpsc::RecvError> {
             let _ = self.engine.handle.command(command);
+            self.posted_stop(command)
+        }
+
+        /// The stop the engine posts after `cause`.
+        fn posted_stop(&mut self, cause: &str) -> Result<Msg, mpsc::RecvError> {
             let ours = self.engine.generation();
             let deadline =
                 Instant::now() + view_test_support::host_deadline(Duration::from_secs(30));
@@ -1348,7 +1551,7 @@ mod tests {
                         return Ok(stop)
                     }
                     Ok(_) => {}
-                    Err(err) => panic!("the engine posted no stop after {command}: {err}"),
+                    Err(err) => panic!("the engine posted no stop after {cause}: {err}"),
                 }
             }
         }
@@ -1356,7 +1559,7 @@ mod tests {
         /// Swaps in an engine view spawned, as a recovery or a branch
         /// installs one, and returns the engine it replaced.
         fn replace_engine(&mut self) -> Engine {
-            let (mut engine, server) = bridged_spawn();
+            let (mut engine, server) = bridged_spawn(EngineConfig::isolated());
             self.servers.push(server);
             let (pump, _) = engine.start_pump(self.channels.msg.clone());
             self._pump = pump;
@@ -2222,7 +2425,7 @@ mod tests {
         let mut reattach = Reattach::default();
         let wake = f.channels.msg.clone();
         assert!(
-            reattach.restart_unattached(&stop, &f.engine, &mut f.state, &wake),
+            reattach.restart_unattached(true, &stop, &f.engine, &mut f.state, &wake),
             "a typed {typed} is taken"
         );
         assert!(f.state.restart_requested, "a typed {typed} restarts");
@@ -2273,9 +2476,7 @@ mod tests {
     /// Types `:restart` on the engine, and returns the stop it posts and the
     /// pid of the server the restart started, which the fixture guards.
     fn typed_restart(f: &mut Fixture) -> (Result<Msg, mpsc::RecvError>, u32) {
-        let Some(addr) = f.engine.addr().cloned() else {
-            panic!("a spawned engine listens on a socket");
-        };
+        let addr = EngineAddr::Socket(PathBuf::from(servername(&f.engine)));
         let stop = f.stop_after("restart");
         // a detachable attach leaves the server running when it drops
         let successor =
@@ -2313,7 +2514,7 @@ mod tests {
         let (stop, pid) = typed_restart(&mut f);
         let mut reattach = Reattach::default();
         let wake = f.channels.msg.clone();
-        assert!(reattach.restart_unattached(&stop, &f.engine, &mut f.state, &wake));
+        assert!(reattach.restart_unattached(true, &stop, &f.engine, &mut f.state, &wake));
         let mut pending = VecDeque::new();
         restart_requested(&mut f, &mut reattach, &mut pending);
         wait_until("the restarted server exits", || !alive(pid));
@@ -2322,6 +2523,323 @@ mod tests {
             Vec::<String>::new(),
             "a server stopped needs no word"
         );
+    }
+
+    /// The committed stand-in `name` of an ssh client.
+    fn ssh_client(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/test-fixtures")
+            .join(name)
+            .canonicalize()
+            .expect("the test fixtures are committed alongside the crate")
+    }
+
+    /// The far side of both cases is this host, reached through a link to a
+    /// stand-in client. The second case points the link at a client that
+    /// refuses the connection once the session is up.
+    #[test]
+    fn a_far_restarted_server_is_stopped_over_ssh_or_a_notice_says_it_was_not() {
+        for reached in [true, false] {
+            let dir = view_test_support::ScratchDir::new("reattach-far-stop").unwrap();
+            let client = dir.path().join("ssh");
+            std::os::unix::fs::symlink(ssh_client("fake-ssh"), &client).unwrap();
+            let remote = view_engine::RemoteSpec::new("view-test-host").with_ssh_bin(&client);
+            let mut f = Fixture::spawned_from(
+                EngineConfig::isolated()
+                    .with_remote(remote)
+                    .with_handshake_timeout(Duration::from_secs(10)),
+            );
+            assert!(f.engine.is_remote());
+            let (stop, pid) = typed_restart(&mut f);
+            if !reached {
+                std::fs::remove_file(&client).unwrap();
+                std::os::unix::fs::symlink(ssh_client("fake-ssh-reject"), &client).unwrap();
+            }
+            let wake = f.channels.msg.clone();
+            let mut reattach = Reattach::default();
+            assert!(reattach.begin_for(true, &stop, &mut f.engine, &f.model, &wake, &mut f.state));
+            assert!(!f.state.restart_requested, "the restart waits for the stop");
+            let mut pending = VecDeque::new();
+            restart_requested(&mut f, &mut reattach, &mut pending);
+            if reached {
+                wait_until("the far restarted server exits", || !alive(pid));
+            } else {
+                assert!(alive(pid), "a refused connection stops nothing");
+            }
+            let expected: &[&str] = if reached {
+                &[]
+            } else {
+                &[RESTARTED_SERVER_LEFT_NOTICE]
+            };
+            assert_eq!(
+                notices_after_restart(&mut f, &mut reattach, &mut pending),
+                expected
+            );
+        }
+    }
+
+    /// The far side's sshd keeps the connection open for as long as any
+    /// process holds the editor's standard error, which the server a restart
+    /// started inherits. Every typed leave still ends the connection, and
+    /// leaves no editor running on the far host.
+    #[test]
+    fn every_leave_of_a_far_session_is_seen_and_leaves_no_far_editor() {
+        let nowhere = "/nonexistent/view-test.sock";
+        let connect = format!("connect {nowhere}");
+        for (typed, notice) in [
+            ("restart", None),
+            ("noautocmd restart", None),
+            ("detach", Some(FAR_DETACH_NOTICE)),
+            (connect.as_str(), Some(FAR_CONNECT_RESTARTED_NOTICE)),
+        ] {
+            let remote =
+                view_engine::RemoteSpec::new("view-test-sshd").with_ssh_bin(ssh_client("fake-ssh"));
+            let mut f = Fixture::spawned_from(
+                EngineConfig::isolated()
+                    .with_remote(remote)
+                    .with_handshake_timeout(Duration::from_secs(10)),
+            );
+            let far = f.engine.far_listen().unwrap().to_owned();
+            assert_eq!(far, servername(&f.engine));
+            let old: u32 = f
+                .engine
+                .handle
+                .eval_str("string(getpid())")
+                .unwrap()
+                .parse()
+                .unwrap();
+            let stop = f.stop_after(typed);
+            let addr = EngineAddr::Socket(PathBuf::from(&far));
+            let left =
+                Engine::attach(&AttachTarget::new(addr, true), &EngineConfig::default()).unwrap();
+            let pid = left.pid();
+            drop(left);
+            assert_eq!(pid == old, notice.is_some(), "{typed}: {pid} after {old}");
+            let wake = f.channels.msg.clone();
+            let mut reattach = Reattach::default();
+            assert!(
+                reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state),
+                "{typed} is taken"
+            );
+            let mut pending = VecDeque::new();
+            restart_requested(&mut f, &mut reattach, &mut pending);
+            wait_until("the far editor exits", || !alive(pid));
+            wait_until("the editor left exits", || !alive(old));
+            let expected: Vec<String> = notice.iter().map(|&n: &&str| n.to_owned()).collect();
+            assert_eq!(
+                notices_after_restart(&mut f, &mut reattach, &mut pending),
+                expected,
+                "{typed}"
+            );
+            assert!(pending.is_empty(), "{typed}: {pending:?}");
+        }
+    }
+
+    /// The restarted engine finds the unsaved text of the far editor it
+    /// replaces in the swap file that editor leaves.
+    #[test]
+    fn ending_a_far_editor_keeps_its_unsaved_text_in_the_swap_file() {
+        let dir = view_test_support::ScratchDir::new("reattach-far-swap").unwrap();
+        let remote =
+            view_engine::RemoteSpec::new("view-test-sshd").with_ssh_bin(ssh_client("fake-ssh"));
+        let f = Fixture::spawned_from(EngineConfig::isolated().with_remote(remote.clone()));
+        let eval = |expr: &str| f.engine.handle.eval_str(expr).unwrap();
+        let at = dir.path().display();
+        for line in [
+            format!("set updatecount=200 swapfile directory={at}"),
+            format!("edit {at}/notes.txt"),
+            "call setline(1, 'unsaved words')".to_owned(),
+        ] {
+            f.engine.handle.command(&line).unwrap();
+        }
+        let swap = PathBuf::from(eval("fnamemodify(swapname('%'), ':p')"));
+        let pid: u32 = eval("string(getpid())").parse().unwrap();
+        let far = f.engine.far_listen().unwrap();
+        assert!(end_far_left(&remote, far, Duration::from_secs(10)).unwrap());
+        wait_until("the far editor exits", || !alive(pid));
+        let kept = std::fs::read(&swap).unwrap();
+        assert!(
+            kept.windows(13).any(|seen| seen == b"unsaved words"),
+            "{} holds no unsaved text",
+            swap.display()
+        );
+    }
+
+    /// A stop no server answers leaves the lost connection it was, and the
+    /// loop gets it back with the input typed behind it.
+    #[test]
+    fn a_far_restart_nothing_answers_for_goes_back_to_the_loop() {
+        let remote =
+            view_engine::RemoteSpec::new("view-test-sshd").with_ssh_bin(ssh_client("fake-ssh"));
+        let mut f = Fixture::spawned_from(EngineConfig::isolated().with_remote(remote));
+        let stop = f.stop_after("noautocmd restart");
+        let generation = f.engine.generation();
+        let wake = f.channels.msg.clone();
+        let mut reattach = Reattach::default();
+        let refused = |_: &Server, _: Duration| Err(std::io::Error::other("no server"));
+        assert!(reattach.restart_unattached_with(
+            true,
+            &stop,
+            &f.engine,
+            &mut f.state,
+            &wake,
+            refused
+        ));
+        assert!(reattach.hold(key("a")).is_none());
+        let mut pending = VecDeque::new();
+        wait_until("the stop is handed back", || {
+            assert!(f.advance(&mut reattach, &mut pending).is_none());
+            !pending.is_empty()
+        });
+        assert!(!f.state.restart_requested && !f.state.reattaching);
+        let back = pending.pop_front().unwrap();
+        assert!(
+            matches!(&back, Msg::EngineStopped { generation: g, reason: None } if *g == generation),
+            "{back:?}"
+        );
+        assert!(matches!(pending.pop_front(), Some(Msg::Key(k)) if k.notation == "a"));
+        assert!(
+            !reattach.begin(&Ok(back), &mut f.engine, &f.model, &wake, &mut f.state),
+            "the loop resolves the stop it was handed"
+        );
+        assert!(notices(&f.model).is_empty());
+    }
+
+    /// The connection is lost, with the far editor still running, after a
+    /// `:restart` it refused over unsaved text. The event of that `:restart`
+    /// names the editor itself, which keeps running with its text.
+    #[test]
+    fn a_connection_lost_after_a_refused_restart_ends_no_far_editor() {
+        let dir = view_test_support::ScratchDir::new("reattach-far-refused").unwrap();
+        let remote = view_engine::RemoteSpec::new("view-test-host")
+            .with_ssh_bin(ssh_client("fake-ssh-lost"));
+        let mut f = Fixture::spawned_from(EngineConfig::isolated().with_remote(remote));
+        let at = dir.path().display();
+        for line in [
+            format!("set updatecount=200 swapfile directory={at}"),
+            format!("edit {at}/notes.txt"),
+            "call setline(1, 'unsaved words')".to_owned(),
+        ] {
+            f.engine.handle.command(&line).unwrap();
+        }
+        let eval = |expr: &str| f.engine.handle.eval_str(expr).unwrap();
+        let swap = PathBuf::from(eval("fnamemodify(swapname('%'), ':p')"));
+        let far: u32 = eval("string(getpid())").parse().unwrap();
+        assert_ne!(far, f.engine.pid(), "the client is a process of its own");
+        let refused = f.engine.handle.command("restart");
+        assert!(refused.is_err(), "unsaved text refuses the restart");
+        wait_until("the event of the refused restart is kept", || {
+            f.engine.handle.unannounced_restart().is_some()
+        });
+        eval("execute('preserve')");
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &f.engine.pid().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let stop = f.posted_stop("the connection was lost");
+        let wake = f.channels.msg.clone();
+        let mut reattach = Reattach::default();
+        assert!(reattach.begin(&stop, &mut f.engine, &f.model, &wake, &mut f.state));
+        let mut pending = VecDeque::new();
+        wait_until("the far stop answers", || {
+            assert!(f.advance(&mut reattach, &mut pending).is_none());
+            f.state.restart_requested || !pending.is_empty()
+        });
+        assert!(
+            !f.state.restart_requested,
+            "the stop of a restarted server was reported"
+        );
+        assert!(matches!(
+            pending.pop_front(),
+            Some(Msg::EngineStopped { reason: None, .. })
+        ));
+        // the editor still answers, so no quit is waiting to run in it
+        let addr = EngineAddr::Socket(PathBuf::from(f.engine.far_listen().unwrap()));
+        let left =
+            Engine::attach(&AttachTarget::new(addr, true), &EngineConfig::default()).unwrap();
+        assert_eq!(left.handle.eval_str("getline(1)").unwrap(), "unsaved words");
+        assert!(alive(far));
+        let kept = std::fs::read(&swap).unwrap();
+        assert!(kept.windows(13).any(|seen| seen == b"unsaved words"));
+    }
+
+    /// The stop of a restarted server quits one with nothing unsaved that
+    /// view did not start, and no other.
+    #[test]
+    fn a_far_stop_refuses_the_editor_view_started_and_one_with_unsaved_text() {
+        let remote =
+            view_engine::RemoteSpec::new("view-test-host").with_ssh_bin(ssh_client("fake-ssh"));
+        let bound = view_test_support::host_deadline(Duration::from_secs(10));
+        let f = Fixture::spawned_from(EngineConfig::isolated().with_remote(remote.clone()));
+        let far = f.engine.far_listen().unwrap();
+        assert!(stop_far_restarted(&remote, far, bound).is_err());
+        let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+        let at = servername(&other);
+        other.handle.command("call setline(1, 'unsaved')").unwrap();
+        assert!(stop_far_restarted(&remote, &at, bound).is_err());
+        assert_eq!(other.handle.eval_str("getline(1)").unwrap(), "unsaved");
+        other.handle.command("set nomodified").unwrap();
+        assert!(stop_far_restarted(&remote, &at, bound).unwrap());
+        assert_eq!(f.engine.handle.eval_str("1 + 1").unwrap(), "2");
+    }
+
+    /// The end is over only once the server is, and one that outlives the
+    /// wait is an error.
+    #[test]
+    fn a_far_end_lasts_until_the_server_ended_or_is_an_error() {
+        let remote =
+            view_engine::RemoteSpec::new("view-test-host").with_ssh_bin(ssh_client("fake-ssh"));
+        let bound = view_test_support::host_deadline(Duration::from_secs(10));
+        for ends in [true, false] {
+            let other = Engine::spawn(EngineConfig::isolated()).unwrap();
+            let at = servername(&other);
+            let mark = if ends {
+                // the socket outlives the signal by this autocommand
+                "autocmd VimLeave * sleep 700m"
+            } else {
+                "lua local uv = vim.uv or vim.loop uv.kill = function() end"
+            };
+            other.handle.command(mark).unwrap();
+            let began = Instant::now();
+            let ended = end_far_left(&remote, &at, bound);
+            let took = began.elapsed();
+            if ends {
+                assert!(matches!(ended, Ok(true)), "{ended:?}");
+                assert!(!std::path::Path::new(&at).exists(), "after {took:?}");
+            } else {
+                assert!(ended.is_err(), "{ended:?} after {took:?}");
+                assert_eq!(other.handle.eval_str("1 + 1").unwrap(), "2");
+            }
+        }
+    }
+
+    /// A far editor that cannot be asked, or never answers, was not stopped.
+    #[test]
+    fn a_far_stop_no_server_answered_is_no_stop() {
+        let dir = view_test_support::ScratchDir::for_sockets("reattach-far-gone").unwrap();
+        let gone = dir.path().join("s.sock");
+        let gone = gone.to_str().unwrap();
+        let through = |client| {
+            view_engine::RemoteSpec::new("view-test-host").with_ssh_bin(ssh_client(client))
+        };
+        let bound = view_test_support::host_deadline(Duration::from_secs(10));
+        let unanswered = stop_far_restarted(&through("fake-ssh"), gone, bound);
+        assert!(unanswered.is_err(), "{unanswered:?}");
+        let silent =
+            stop_far_restarted(&through("fake-ssh-hang"), gone, Duration::from_millis(300));
+        assert!(matches!(silent, Ok(false)), "{silent:?}");
+        // the editor a `:connect!` left has quit by itself, and a refused
+        // connection says nothing about it
+        let ended = end_far_left(&through("fake-ssh"), gone, bound);
+        assert!(matches!(ended, Ok(true)), "{ended:?}");
+        let refused = end_far_left(&through("fake-ssh-reject"), gone, bound);
+        assert!(refused.is_err(), "{refused:?}");
+        for nvim in ["/nonexistent/nvim", "/dev/null"] {
+            let not_run =
+                end_far_left(&through("fake-ssh").with_remote_nvim_bin(nvim), gone, bound);
+            assert!(not_run.is_err(), "{nvim}: {not_run:?}");
+        }
     }
 
     #[test]
@@ -2336,10 +2854,14 @@ mod tests {
         let wake = f.channels.msg.clone();
         let mut reattach = Reattach::default();
         let began = Instant::now();
-        let taken =
-            reattach.restart_unattached_with(&stop, &f.engine, &mut f.state, &wake, move |_, _| {
-                stop_restarted(stand_in.as_os_str(), &hang, bound)
-            });
+        let taken = reattach.restart_unattached_with(
+            true,
+            &stop,
+            &f.engine,
+            &mut f.state,
+            &wake,
+            move |_, _| stop_restarted(stand_in.as_os_str(), &hang, bound),
+        );
         let took = began.elapsed();
         assert!(taken);
         assert!(
@@ -2391,17 +2913,18 @@ mod tests {
 
     #[test]
     fn a_stop_that_could_not_run_leaves_a_notice() {
-        let failed = |_: &str, _: Duration| Err(std::io::Error::other("no such program"));
-        let panicked = |_: &str, _: Duration| -> std::io::Result<bool> {
+        let failed = |_: &Server, _: Duration| Err(std::io::Error::other("no such program"));
+        let panicked = |_: &Server, _: Duration| -> std::io::Result<bool> {
             panic!("the stop thread ended without answering")
         };
-        let stops: [fn(&str, Duration) -> std::io::Result<bool>; 2] = [failed, panicked];
+        let stops: [fn(&Server, Duration) -> std::io::Result<bool>; 2] = [failed, panicked];
         for stop_server in stops {
             let mut f = Fixture::spawned();
             let (stop, _successor) = typed_restart(&mut f);
             let wake = f.channels.msg.clone();
             let mut reattach = Reattach::default();
             assert!(reattach.restart_unattached_with(
+                true,
                 &stop,
                 &f.engine,
                 &mut f.state,

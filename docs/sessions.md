@@ -196,17 +196,25 @@ This session is not detachable, so it stayed attached. Start it with view --deta
 
 The player and the browser stay open, still playing and on the same page.
 
+In a `--remote` session that is not detachable, `:detach` and `:connect`
+restart the editor, and a notice says so:
+
+```
+This session is not detachable, so it restarted the editor. Start it with view --detachable.
+The command :connect reaches a socket on this host, and this session runs on another, so it restarted the editor.
+```
+
 What you type after `:restart`, `:connect PATH` or `:detach` goes to the
-editor that comes up in its place, in the order you typed it. Where the
-session cannot detach, `:detach` keeps the same editor, and what you typed
-goes to it. `:restart<CR>ihello<Esc>` typed in one go writes `hello` in the
-restarted editor. The same holds for `<F5>` pressed at the banner that says
-the editor stopped answering or closed. Pressing `<F5>` again while that
+editor that comes up in its place, in the order you typed it. Where a session
+on this machine cannot detach, `:detach` keeps the same editor, and what you
+typed goes to it. `:restart<CR>ihello<Esc>` typed in one go writes `hello` in
+the restarted editor. The same holds for `<F5>` pressed at the banner that
+says the editor stopped answering or closed. Pressing `<F5>` again while that
 restart is under way does nothing. When an editor restarts from a mapping or
 after a crash and keys typed just before it went to the editor that closed,
 view drops the keys typed after them and a notice says how many it dropped.
-View drops them with a notice as well when the editor closed and none came
-up in its place within ten seconds.
+View drops them with a notice as well when the editor closed and none came up
+in its place within ten seconds.
 
 When the restarted editor does not answer at once, view makes up to five
 attempts, waiting longer between them, and a notice counts the attempts:

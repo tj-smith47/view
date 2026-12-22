@@ -83,12 +83,31 @@ case "$1" in
 esac
 # the destination is parsed by the client and never sent; everything after it
 # belongs to the remote side
+host="$1"
 shift
 
 if [ "$#" -lt 1 ]; then
     echo "fake-ssh: no remote command" >&2
     exit 255
 fi
+
+# sshd ends the output of a connection only once nothing on the far side holds
+# its standard output or its standard error, however long ago the command
+# exited. An editor sent to this destination is run under that rule: this
+# script holds its own standard output until both have ended. The editor runs
+# behind a subshell that does not wait for it, so an editor that closes both
+# and runs on ends the connection too. Its exit status is lost.
+case "$host $*" in
+    (view-test-sshd\ *--embed*)
+        exec 5<&0
+        {
+            {
+                (sh -c "$*" <&5 2>&3 3>&- 4>&- 5<&- &) 4>&- | cat >&4 3>&-
+            } 3>&1 | cat >&2 4>&-
+        } 4>&1
+        exit 0
+        ;;
+esac
 
 # "$*" joins with the first character of IFS (a space), which is the join the
 # real client performs before the remote shell ever sees the request. `exec`

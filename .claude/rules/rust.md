@@ -347,6 +347,14 @@ paths: ["**/*.rs"] template-source: "rules/rust.md.tmpl"
   the process table: the first version of the bench pin adopted an
   `nvim --version` capability probe and passed identically against a plain
   spawn.
+- **Every ssh client view starts is built by `RemoteSpec::client_command`.**
+  An OpenSSH server on Windows leaves a variable in a session it starts
+  without a terminal, and an ssh client that inherits it hangs on the pipes
+  view gives it. The constructor removes the variable, a command sent
+  with no input goes through `RemoteSpec::one_shot_command`, and
+  `view-oracle/tests/ssh_clients.rs` fails on a command whose program names
+  ssh and on a use of the `ssh_bin` field, unless its table lists the line
+  with the grounds. `check_tied_spawns` counts the callers of both.
 - **A production thread starts through `view_proc::spawn_thread`,
   `spawn_or_log` in the view crate, or a sibling that catches the unwind.** The
   panic hook in `crates/view/src/panic_report.rs` logs every panic and raises a

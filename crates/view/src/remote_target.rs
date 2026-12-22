@@ -228,7 +228,8 @@ pub(crate) fn deny_unusable_destination(remote: &str) -> anyhow::Result<()> {
 }
 
 /// The [`RemoteSpec`] `cli`'s remote flags describe, for a `target` already
-/// split out of `--remote`'s value.
+/// split out of `--remote`'s value, for a launch from Windows where
+/// `windows`.
 ///
 /// The destination is not validated here beyond the split: an empty one, or
 /// one a client reads as its own option, is refused by `Engine::spawn`
@@ -238,8 +239,10 @@ pub(crate) fn remote_spec(
     cli: &crate::Cli,
     engine: &ResolvedEngine,
     target: &RemoteTarget<'_>,
+    windows: bool,
 ) -> RemoteSpec {
-    let mut spec = RemoteSpec::new(target.destination);
+    // the chunk is longer than the command line Windows takes
+    let mut spec = RemoteSpec::new(target.destination).with_startup_over_stdin(windows);
     // a non-UTF-8 path cannot cross to the far side as text and is refused
     // by `deny_incoherent_remote` before this runs; falling back to the
     // remote `PATH` lookup keeps this total without inventing a name
