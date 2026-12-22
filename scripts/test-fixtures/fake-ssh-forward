@@ -82,8 +82,13 @@ def parse(argv):
 # does. A write to a far end that has closed ends the client's direction
 # alone, so what the far end sent before it closed still arrives, as through
 # ssh: a far `:detach` sends `error_exit` and then closes.
-WHOLE = (socket.SHUT_RDWR, socket.SHUT_RDWR)
-TOWARD_FAR = (socket.SHUT_WR, socket.SHUT_RD)
+#
+# Each side is shut by a call of its own: macOS answers SHUT_RDWR on a socket
+# whose read side is already shut with ENOTCONN and leaves its write side
+# open, and the client then waits for an end of file that does not come.
+BOTH_SIDES = (socket.SHUT_WR, socket.SHUT_RD)
+WHOLE = (BOTH_SIDES, BOTH_SIDES)
+TOWARD_FAR = ((socket.SHUT_WR,), (socket.SHUT_RD,))
 
 
 def pump(src, dst, ends, refused=None):
@@ -101,11 +106,12 @@ def pump(src, dst, ends, refused=None):
             failed = False
     except OSError:
         pass
-    for end, how in zip((dst, src), ends):
-        try:
-            end.shutdown(how)
-        except OSError:
-            pass
+    for end, sides in zip((dst, src), ends):
+        for side in sides:
+            try:
+                end.shutdown(side)
+            except OSError:
+                pass
     if failed and refused:
         refused()
 

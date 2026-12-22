@@ -25,9 +25,7 @@ use common::sessions::{
     MARKER,
 };
 use common::try_remote_expr;
-#[cfg(target_os = "linux")]
-use view_test_support::host_deadline;
-use view_test_support::ScratchDir;
+use view_test_support::{host_deadline, ScratchDir};
 
 /// The far host's half of a test: the directory `ssh` resolves to the
 /// fixture in, the far user's runtime directory, the file each forward
@@ -215,12 +213,28 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
         "the forward never listened"
     );
     let mut near = near.unwrap();
-    let (mut far, _) = listener.accept().unwrap();
+    near.set_read_timeout(Some(host_deadline(BUDGET))).unwrap();
+    near.set_write_timeout(Some(host_deadline(BUDGET))).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut far = None;
+    assert!(
+        eventually(|| {
+            far = listener.accept().ok();
+            far.is_some()
+        }),
+        "the forward never reached the far end"
+    );
+    let (mut far, _) = far.unwrap();
     far.set_nonblocking(true).unwrap();
     // full once ten writes in a row are refused, which leaves the forward
     // blocked on the client with bytes in hand
     let (mut sent, mut refused) = (0, 0);
+    let deadline = std::time::Instant::now() + host_deadline(BUDGET);
     while refused < 10 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the forward kept taking bytes the client never read"
+        );
         match far.write(&[b'x'; 65536]) {
             Ok(written) => (sent, refused) = (sent + written, 0),
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
@@ -240,7 +254,15 @@ fn a_forward_delivers_what_the_far_end_sent_before_it_closed() {
     #[cfg(target_os = "linux")]
     refuses_writes(&near);
     let mut got = Vec::new();
-    let _ = near.read_to_end(&mut got);
+    // a connection reset after the last byte is an end too, so only a read
+    // that ran out of time fails here
+    if let Err(err) = near.read_to_end(&mut got) {
+        assert!(
+            !matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            "the client read {} of {sent} bytes and no end of file",
+            got.len()
+        );
+    }
     drop(forward);
     assert_eq!(got.len(), sent, "the forward lost what the far end sent");
 }
