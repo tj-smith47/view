@@ -34,6 +34,12 @@ const MARKER: &str = "THEME SWITCH MARKER";
 const BEFORE: &str = "habamax";
 const AFTER: &str = "blue";
 
+/// The branch each launch's working directory is checked out on. view shows
+/// the branch in the frame's bottom border once a `git` it starts at launch
+/// answers, which can be after the scheme is cached, so the chrome a launch
+/// settles on is read once this label is in it.
+const BRANCH: &str = "theme-switch";
+
 /// How long a launch may take to reach the marker.
 const STARTUP_BUDGET: Duration = Duration::from_secs(20);
 
@@ -93,13 +99,25 @@ end }})
 /// Starts the view binary on a config that runs `head` first, with every
 /// root it writes under a scratch directory of its own, the runtime
 /// directory included, so the server listing below finds this launch's
-/// engine and nobody else's.
+/// engine and nobody else's. It runs in that directory, a repository on
+/// [`BRANCH`], so the branch label it shows is the same on every host.
 fn launch(label: &str, head: &str) -> Launch {
     let home = ScratchDir::new(label).unwrap();
     let runtime = ScratchDir::for_sockets(&format!("{label}-run")).unwrap();
     let init = home.join("init.lua");
     std::fs::write(&init, init_lua(head, &home.join("vimenter.txt"))).unwrap();
+    let status = Command::new("git")
+        .current_dir(home.path())
+        .args(["init", "-q", "-b", BRANCH])
+        .status()
+        .expect("git is on PATH for this test's own setup");
+    assert!(
+        status.success(),
+        "git init failed in {}",
+        home.path().display()
+    );
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_view"));
+    cmd.cwd(home.path());
     cmd.args(["--tier", "full", "-u"]);
     cmd.arg(&init);
     for (name, dir) in [
@@ -115,6 +133,7 @@ fn launch(label: &str, head: &str) -> Launch {
     cmd.env("XDG_RUNTIME_DIR", runtime.path());
     let mut session = PtySession::spawn_configured(cmd, COLS, ROWS).unwrap();
     session.record_raw_output_up_to(RAW_LIMIT);
+    session.set_bracketed_frames(true);
     Launch {
         home,
         runtime,
@@ -255,6 +274,23 @@ fn wait_until(
             !std::mem::take(&mut first)
         });
     }
+}
+
+/// Blocks until a frame `session` wrote ends with the [`BRANCH`] label in
+/// its bottom border, failing the test if none does within the launch's
+/// budget.
+fn wait_for_branch(session: &mut PtySession) {
+    let shown = session.wait_for_frame(host_deadline(STARTUP_BUDGET), |screen, _| {
+        screen
+            .rows(0, COLS)
+            .nth(usize::from(ROWS - 2))
+            .is_some_and(|row| row.contains(BRANCH))
+    });
+    assert!(
+        shown,
+        "the launch never showed its branch; screen:\n{}",
+        session.screen()
+    );
 }
 
 /// How many frames `stream` closes.
@@ -443,9 +479,11 @@ fn first_framed(stream: &[u8], cols: u16, rows: u16, corner: &str) -> Option<usi
     None
 }
 
-/// Waits until `session` has written no frame for [`SETTLE_WINDOW`] and
-/// returns the chrome it then shows: what a launch or a switch settled on.
+/// Waits until `session` shows its branch and has then written no frame for
+/// [`SETTLE_WINDOW`], and returns the chrome it then shows: what a launch or
+/// a switch settled on.
 fn settled_chrome(session: &mut PtySession) -> Vec<(String, Style)> {
+    wait_for_branch(session);
     let deadline = Instant::now() + host_deadline(SWITCH_BUDGET);
     loop {
         let seen = frame_ends(session.raw_output());
@@ -546,6 +584,7 @@ fn an_outside_colorscheme_change_rethemes_a_running_view() {
     let _ = wait_until(&mut running.session, SETTLE_WINDOW, |session| {
         frame_ends(&session.raw_output()[cached_at..]) > 0
     });
+    wait_for_branch(&mut running.session);
     let switch_at = running.session.raw_output().len();
     let before_chrome = running.session.with_screen(chrome);
     assert_ne!(
